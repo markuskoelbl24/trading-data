@@ -1069,7 +1069,9 @@ function esBar(m){
 }
 // Tagestrend (global %/€) und Gesamt (global €/%) – beide antippbar
 function dayHtml(p,m){
-  if(!(m.openQty>0)||!m.hasKurs||!(p.prevClose>0)) return "";
+  // Ohne Ticker kommt kein Kurs von Yahoo → ein übrig gebliebener Vortagskurs ist veraltet und würde
+  // mit dem von Hand eingetragenen Kurs verrechnet (Beispiel: Kurs 1,83 − alter Vortag 8,28 = riesiges Minus).
+  if(!(m.openQty>0)||!m.hasKurs||!(p.prevClose>0)||!(p.symbol||"").trim()) return "";
   const abs=m.openQty*(m.kurs-p.prevClose), pc=(m.kurs-p.prevClose)/p.prevClose*100;
   const up=pc>=0, ar=up?"▲":"▼";
   const txt=ar+" "+(state.settings.dayMode==="eur"? emoney(Math.abs(abs)) : pct.format(Math.abs(pc))+" %");
@@ -1925,9 +1927,13 @@ function savePos(pid){
   if(!titel){alert("Bitte einen Titel angeben.");return;}
   let p=pid?find(pid):null;
   if(!p){p={id:uid(),tx:[],div:[]};state.positions.push(p);}
+  const altKurs=p.kursAktuell, altSym=p.symbol||"";
   p.branche=val("f_branche").trim();p.titel=titel;
   p.stop=val("f_stop").trim();p.kursAktuell=val("f_kurs").trim();p.notiz=val("f_notiz").trim();
   p.symbol=val("f_symbol").trim();
+  // Der Vortagskurs gehört zum Yahoo-Kurs. Von Hand geänderter Kurs oder geänderter/entfernter Ticker →
+  // er passt nicht mehr zum Kurs, sonst entsteht eine Tagesveränderung aus zwei verschiedenen Quellen.
+  if(!p.symbol || p.symbol!==altSym || p.kursAktuell!==altKurs) p.prevClose=null;
   touch(p);
   save();closeSheet();render();syncPushLater();
 }
