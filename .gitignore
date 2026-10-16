@@ -4,4 +4,8 @@ import_depot.json
 investing-context/
 *.csv
 trading_*.json
+# Der Sync-Dateiname hat einen Bindestrich — trading_*.json fängt ihn nicht. Hier lagen im
+# Juli 2026 echte Depotdaten in der öffentlichen Historie.
+trading-data.json
+Backup/
 neu.json

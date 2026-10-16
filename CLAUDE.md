@@ -32,10 +32,11 @@ nutzenden Person überlassen, nicht ungefragt große Umbauten vornehmen.
 - **Mobile-first:** An echter Handy-Breite denken (≈360–393px). Beträge können
   groß werden — auf Umbrüche, Überlappungen und feste Mindestbreiten (z. B. native
   Date-Inputs → `min-width:0`) achten.
-- **Vor dem Commit visuell prüfen:** Layout-Änderungen mit Playwright/Chromium bei
-  Handy-Breite rendern und anschauen, statt nur zu vermuten
+- **Vor dem Commit visuell prüfen:** Layout-Änderungen bei Handy-Breite rendern und
+  anschauen, statt nur zu vermuten. In **Cloud-Sitzungen** geht das mit Playwright/Chromium
   (`PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers`, Import via
-  `/opt/node22/lib/node_modules/playwright/index.mjs`).
+  `/opt/node22/lib/node_modules/playwright/index.mjs` — diese Pfade gibt es nur im
+  Cloud-Container). **Am Mac** nimmt man stattdessen die Browser-Vorschau.
 - **Sync:** Nur Positionen, Tombstones und Ansichtseinstellungen in die Nutzdaten —
   keine Geheimnisse. Konflikte klar auflösen (neuere Änderung / Tombstone gewinnt).
 - **Große Datenmengen:** Auf Grenzen mobiler Engines achten (z. B. Base64 in Blöcken
