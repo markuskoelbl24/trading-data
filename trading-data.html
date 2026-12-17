@@ -2183,6 +2183,7 @@ async function testProxy(){
   if(!r.ok){ out.textContent="✗ Proxy antwortet HTTP "+r.status+await proxyErrTxt(r)+
     (r.status===429?" — Yahoo drosselt den Worker."
     :r.status===400?" — der Worker lässt diese Ziel-Adresse nicht durch."
+    :r.status===403?" — entweder lässt der Worker die Ziel-Adresse nicht durch, oder Yahoo hat ihn abgewiesen (steht im Text davor)."
     :r.status===404?" — unter dieser Adresse liegt kein Worker."
     :""); return; }
   let m;
