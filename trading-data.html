@@ -442,6 +442,17 @@ let _depotWert=0;     // Depotwert inkl. Cash (in EUR) — Bezugsgröße für de
 function _cf(cur){ cur=String(cur||"EUR").toUpperCase(); if(!/^[A-Z]{3}$/.test(cur))cur="EUR"; let f=_fmtCache[cur]; if(!f){ try{ f=_fmtCache[cur]=new Intl.NumberFormat("de-DE",{style:"currency",currency:cur,maximumFractionDigits:2}); }catch(e){ f=_fmtCache[cur]=eur; } } return f; }
 function emoney(n){ return _cf(_dispCur).format(n); }
 function feur(n){return (n==null||isNaN(n))?"–":emoney(n);}
+// Boersentage statt Kalendertage: ueber ein Wochenende altert ein Kurs nicht wirklich.
+// Feiertage bleiben aussen vor — sie verschieben die Zahl um hoechstens einen Tag und
+// wuerden eine Feiertagsliste noetig machen, die jedes Jahr gepflegt werden will.
+function boersentageSeit(ts){
+  if(!ts) return 0;
+  let n=0;
+  const d=new Date(ts); d.setHours(0,0,0,0);
+  const heute=new Date(); heute.setHours(0,0,0,0);
+  while(d<heute){ d.setDate(d.getDate()+1); const w=d.getDay(); if(w!==0&&w!==6) n++; }
+  return n;
+}
 function fpct(n){return (n==null||isNaN(n))?"–":(n>=0?"+":"")+pct.format(n)+" %";}
 function signEur(n){return (n>=0?"+":"")+emoney(n);}
 /* Schmale Ansicht: in der Leiste reichen volle Euro — die Cents stehen in der Kachel darunter.
@@ -818,7 +829,12 @@ function render(){
   const tGesPct=tKapital>0?tGes/tKapital*100:NaN;
   _depotWert=tCur+tCash;   // Bezugsgröße für den Prozentanteil je Position
   const hasSym=metrics.some((m,i)=>(state.positions[i].symbol||"").trim()&&m.openQty>0);
-  const upd=state.settings.pricesUpdated;
+  // Nicht settings.pricesUpdated nehmen: das steht nur lokal und wird NICHT mitgesynct —
+  // auf einem zweiten Geraet waere die Anzeige dauerhaft leer. Die kursTime der Positionen
+  // reist dagegen mit und misst ausserdem das Richtige: wie alt die Kurse SIND, nicht wann
+  // zuletzt ein Abruf versucht wurde.
+  const kursStempel=state.positions.map(p=>p.kursTime||0).filter(Boolean);
+  const upd=kursStempel.length?Math.max(...kursStempel):state.settings.pricesUpdated;
   total.innerHTML=`
     <div class="row"><b style="font-size:14px">Portfolio</b>${(()=>{
         const ys=yearsAvailable(); if(!ys.length) return "";
@@ -884,7 +900,15 @@ function render(){
         return `<div class="trhint" title="Depotwert und Gesamt je Broker. Zum Vergleich mit der jeweiligen Broker-App — die Kopfsumme oben fuehrt alle zusammen und passt zu keiner einzelnen App.">${
           ks.map(k=>`${esc(k)} <b>${feur(proBroker[k].wert)}</b> · <b class="${cls(proBroker[k].ges)}">${signEur(proBroker[k].ges)}</b>`).join(" &nbsp;·&nbsp; ")}</div>`;})()}
       <div class="spacer"></div>
-      <span class="fussmeta">${hasSym&&upd?`Kurse ${new Date(upd).toLocaleString("de-DE",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}`:""}
+      <span class="fussmeta">${hasSym&&upd?(()=>{
+        // Alte Kurse sehen aus wie ruhige Maerkte: die Zahlen stehen einfach still da.
+        // Am 17.12.2026 waren alle drei Gratis-Proxys tot und das DREI WOCHEN lang
+        // unbemerkt — Depotwert und Gesamt stimmten die ganze Zeit nicht. Deshalb ab
+        // zwei Boersentagen eine sichtbare Marke statt nur eines Datums.
+        const tage=boersentageSeit(upd);
+        const txt=`Kurse ${new Date(upd).toLocaleString("de-DE",{day:"2-digit",month:"2-digit",hour:"2-digit",minute:"2-digit"})}`;
+        if(tage<2) return txt;
+        return `<span class="${tage>=5?"red":"amber"}" style="font-weight:600" title="Seit ${tage} Börsentagen kein neuer Kurs. Alle Werte beruhen auf diesem Stand — Depotwert, Unrealisiert und Gesamt stimmen so lange nicht.&#10;&#10;⟳ Kurse drücken. Kommt nichts, ist der Proxy tot: siehe kurs-proxy.md im Repo.">⚠︎ ${txt} · ${tage} Tage alt</span>`;})():""}
         <span class="badge" title="Aktuell gehaltene Wertpapiere (ohne geschlossene und ohne Cash)">${
         metrics.filter((m,i)=>!state.positions[i].cash && m.openQty>1e-9).length} gehalten</span></span>
     </div>`;
