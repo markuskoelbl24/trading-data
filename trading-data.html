@@ -2260,6 +2260,17 @@ function tdBuildPlan(text){
   // Knockout/Tilgung koppeln: WARRANT_EXERCISE bucht die Stücke aus, die TILG-Zeile zahlt aus.
   // Rücknahmebetrag je ISIN+Datum sammeln → Kurs = Betrag / Stück (nicht pauschal 0!).
   const redeem={}; for(const r of rows){ if((r.type||"").toUpperCase()==="TILG"){ const k=(r.symbol||"").trim()+"|"+(r.date||"").slice(0,10); redeem[k]=(redeem[k]||0)+(tdCsvNum(r.amount)||0); } }
+  // Uebernahmeangebot (Tender Offer) — dieselbe Zwei-Zeilen-Mechanik wie beim Knockout:
+  // CORPORATE_ACTION/TENDER_OFFER bucht die Stuecke aus (ohne Preis), CASH/OFFER zahlt den
+  // Erloes und traegt die Steuer. Ohne diese Kopplung faellt beides durch tdClassify
+  // (kein Preis / keine Stuecke) und die Position bleibt mit voller Stueckzahl stehen —
+  // genau so sind nach der Cadeler-Uebernahme am 10.12.2026 550 Phantom-Stuecke im Tool
+  // geblieben. Schluessel nur die ISIN: Ausbuchung und Geldeingang liegen Tage auseinander.
+  const offer={};
+  for(const r of rows){ if((r.type||"").toUpperCase()!=="OFFER") continue;
+    const k=(r.symbol||"").trim(); if(!k) continue;
+    const o=offer[k]||(offer[k]={betrag:0,steuer:0});
+    o.betrag+=tdCsvNum(r.amount)||0; o.steuer+=Math.abs(tdCsvNum(r.tax)||0); }
   // Wahldividende in BAR: der Anspruch wird eingebucht und sofort wieder zurückgegeben.
   // Beide Zeilen überspringen, wenn sie sich ausgleichen — sonst greift FIFO auf die
   // echten Aktien zu und erzeugt einen Scheinverlust, und die Bardividende zählte doppelt.
@@ -2288,15 +2299,22 @@ function tdBuildPlan(text){
       if(geld>0&&stk>0) for(const r of rein) bezugsPreis[d+"|"+(r.symbol||"").trim()]=geld/stk;
     }
   }
-  const net={}; for(const r of rows){ const isin=(r.symbol||"").trim(); if(!isin)continue; const k=(r.type||"").toUpperCase()==="WARRANT_EXERCISE"?"verkauf":tdClassify(r); if(k==="kauf"||k==="verkauf")net[isin]=(net[isin]||0)+(tdCsvNum(r.shares)||0); }
+  const net={}; for(const r of rows){ const isin=(r.symbol||"").trim(); if(!isin)continue; const ty0=(r.type||"").toUpperCase(); const k=(ty0==="WARRANT_EXERCISE"||ty0==="TENDER_OFFER")?"verkauf":tdClassify(r); if(k==="kauf"||k==="verkauf")net[isin]=(net[isin]||0)+(tdCsvNum(r.shares)||0); }
   const cand=[]; const unknown={}; let skipped=0, noWP=0;
   for(const r of rows){
     const ty=(r.type||"").toUpperCase();
     if(ty==="TILG") continue;   // Auszahlung wird über den zugehörigen WARRANT_EXERCISE verbucht
+    if(ty==="OFFER") continue;  // Erlös wird über die zugehörige TENDER_OFFER-Zeile verbucht
     if(/STOCK.?DIVIDEND|OPTIONAL.?DIVIDEND/.test(ty) && Math.abs(anspruch[(r.symbol||"").trim()]||0)<1e-4) continue;   // bar gewählt → hebt sich auf
     const dt=(r.date||"").slice(0,10); const isin0=(r.symbol||"").trim();
-    let kind, stueck, kurs, frei=false, art="";
-    if(ty==="WARRANT_EXERCISE"){
+    let kind, stueck, kurs, frei=false, art="", steuer=null;
+    if(ty==="TENDER_OFFER"){
+      stueck=Math.abs(tdCsvNum(r.shares)||0); if(!stueck){noWP++;continue;}
+      const o=offer[isin0]||{betrag:0,steuer:0};
+      kind="verkauf"; kurs=stueck?o.betrag/stueck:0; steuer=o.steuer;
+      // Bewusst KEIN art:"tilg": die Stücke wurden mit echtem Geld zum Marktpreis gekauft,
+      // die Andienung ist ein Verkauf — kein geschenkter Betrag wie bei Gratisaktien.
+    } else if(ty==="WARRANT_EXERCISE"){
       stueck=Math.abs(tdCsvNum(r.shares)||0); if(!stueck){noWP++;continue;}
       kind="verkauf"; kurs=(redeem[(r.symbol||"").trim()+"|"+dt]||0)/stueck;   // Rücknahmepreis pro Stück
       art="tilg";   // fuer den Haken "Tilgungen": TR zeigt diese Auszahlung nie in der Performance
@@ -2322,7 +2340,7 @@ function tdBuildPlan(text){
     const isKnown = knownIsin.has(broker+"|"+isin) || knownName.has(broker+"|"+tdNorm(name)) || !!isinMap[isin];
     if(!isKnown){ if(!unknown[isin])unknown[isin]={isin,name,count:0,last:"",held:(net[isin]||0)>0.0001,broker}; unknown[isin].count++; if(dt>unknown[isin].last)unknown[isin].last=dt; }
     cand.push({ isin, name, kind, trid, datum:dt, broker, stueck, kurs, frei, art,
-      fee:Math.abs(tdCsvNum(r.fee)||0), tax:Math.abs(tdCsvNum(r.tax)||0), amount:Math.abs(tdCsvNum(r.amount)||0),
+      fee:Math.abs(tdCsvNum(r.fee)||0), tax:(steuer!=null?steuer:Math.abs(tdCsvNum(r.tax)||0)), amount:Math.abs(tdCsvNum(r.amount)||0),
       netto:(tdCsvNum(r.amount)||0)+(tdCsvNum(r.tax)||0) }); }
   // Kontostand: Betrag + Steuer + Gebühr über ALLE Zeilen. Achtung, das Vorzeichen steht
   // in der CSV — Steuer-Erstattungen (Verlustverrechnung) sind positiv und werden gutgeschrieben.
@@ -2401,11 +2419,18 @@ function tdShowPreview(){
   const sim=tdSimulate({}, false);
   const all=Object.values(tdPlan.unknown);
   const held=all.filter(u=>u.held).sort((a,b)=>(b.last||"").localeCompare(a.last||""));
-  const closed=all.length-held.length;
+  const zu=all.filter(u=>!u.held).sort((a,b)=>(b.last||"").localeCompare(a.last||""));
+  const closed=zu.length;
+  // Was NICHT übernommen wird, muss man sehen können. Zwei Regeln werfen stillschweigend
+  // Buchungen weg: geschlossene neue Werte ohne Ticker (die ganze Position entfällt samt
+  // realisiertem Gewinn) und Buchungen, die älter sind als der Stand der Position (Schutz
+  // gegen das Wiedereinspielen von Hand gelöschter Zeilen). Nur als Zahl im Protokoll taugt
+  // das nicht — ein nachträglich fehlender Verkauf fällt sonst nie auf.
+  const zuTxt=zu.slice(0,3).map(u=>esc(u.name||u.isin)+(u.last?" ("+u.last.slice(8,10)+"."+u.last.slice(5,7)+"."+u.last.slice(0,4)+")":"")).join(", ");
   let h=`<h2>Trades importieren</h2>
     <div class="hint" style="margin-bottom:10px">CSV: ${tdPlan.total} Zeilen. Vorschau:<br>
     · <b>${sim.backfill}</b> Bestandsbuchung(en) bekommen Steuer/ID<br>
-    · <b>${sim.newPos}</b> neue Position(en) · <b>${sim.added}</b> neue Buchung(en)${tdPlan.skipped?"<br>· "+tdPlan.skipped+" schon vorhanden":""}${closed?"<br>· "+closed+" verkaufte/alte Werte übersprungen":""}</div>`;
+    · <b>${sim.newPos}</b> neue Position(en) · <b>${sim.added}</b> neue Buchung(en)${tdPlan.skipped?"<br>· "+tdPlan.skipped+" schon vorhanden":""}${closed?`<br>· <b>${closed}</b> schon wieder verkaufte Werte <b>nicht</b> angelegt — Gewinn/Verlust daraus fehlt: ${zuTxt}${closed>3?" …":""}`:""}${sim.skippedBaseline?`<br>· <b>${sim.skippedBaseline}</b> Buchung(en) älter als der Stand ihrer Position — <b>nicht</b> ergänzt (von Hand gelöschte Zeilen kommen so nicht zurück)`:""}</div>`;
   if(held.length){
     h+=`<div class="hint" style="margin:0 0 6px"><b>${held.length} gehaltene neue Werte</b> werden aufgenommen. Yahoo-Ticker optional (für Live-Kurse) — leer = Position ohne Kurs, Käufe/Verkäufe trotzdem drin:</div>`;
     h+=`<div class="hint" id="tdSuggestStat" style="margin:0 0 8px">🔍 suche Ticker-Vorschläge…</div>`;

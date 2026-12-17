@@ -19,7 +19,7 @@ veraltet.
    ein Depot-Durchlauf kostet etwa 40).
 2. Links **Compute (Workers)** → **Create** → **Start with Hello World!** → **Deploy**.
 3. Beim neuen Worker auf **Edit code**. Den gesamten Inhalt von
-   [`kurs-proxy.worker.js`](kurs-proxy.worker.js) hineinkopieren, alles Vorhandene
+   [`cloudflare-worker.js`](cloudflare-worker.js) hineinkopieren, alles Vorhandene
    ersetzen → **Deploy**.
 4. Die Adresse oben notieren, etwa
    `https://kurs-proxy.markuskoelbl24.workers.dev`
@@ -36,9 +36,9 @@ die blanke Worker-Adresse reicht.
 curl -s "https://DEIN-WORKER.workers.dev/?url=https%3A%2F%2Fquery1.finance.yahoo.com%2Fv8%2Ffinance%2Fchart%2FSAP.DE%3Frange%3D1d%26interval%3D1d" | head -c 300
 ```
 
-Kommt JSON mit `chartPreviousClose`, läuft er. Kommt `nur Yahoo Finance erlaubt`,
-wurde die Ziel-Adresse nicht richtig kodiert — das ist in Ordnung, das Tool macht
-das selbst korrekt.
+Kommt JSON mit `chartPreviousClose`, läuft er. Kommt `bad url`, wurde die
+Ziel-Adresse nicht richtig kodiert — das ist in Ordnung, das Tool macht das
+selbst korrekt.
 
 ## Was der Worker bewusst nicht tut
 
@@ -46,6 +46,10 @@ Er reicht **nur** Abrufe an `query1`/`query2.finance.yahoo.com` weiter. Alles an
 beantwortet er mit 403. Das ist kein Schmuck: Ein Proxy, der beliebige Adressen
 weiterreicht, wird binnen Tagen von Fremden mitbenutzt und dann von Cloudflare
 gesperrt — dann stünde man wieder ohne Kurse da.
+
+Umgekehrt nimmt er Yahoo eine Hürde ab: Weist Yahoo ihn ab (401/403/429 — das kommt
+bei Abrufen aus Rechenzentren vor, und Cloudflare ist eines), holt er sich einmal
+Cookie und Crumb und fragt damit erneut.
 
 Ebenso ist die Liste der erlaubten Herkunfts-Adressen im Worker kurz gehalten
 (GitHub Pages und localhost). Läuft das Tool einmal woanders, muss die Zeile dort

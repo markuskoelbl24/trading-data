@@ -15,7 +15,22 @@
  */
 const UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 " +
            "(KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36";
-const CORS = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "*" };
+/* Woher die Seite den Worker rufen darf. Vorher stand hier "*": dann kann JEDE fremde
+ * Website den Worker als Gratis-Yahoo-Zugang benutzen, sobald sie die Adresse kennt —
+ * und bei genug Fremdverkehr sperrt Cloudflare ihn weg. Weitere Zeilen nur ergaenzen,
+ * wenn das Tool wirklich von dort laeuft. */
+const ERLAUBTE_ORIGINS = ["https://markuskoelbl24.github.io", "http://127.0.0.1", "http://localhost"];
+function cors(origin) {
+  const ok = ERLAUBTE_ORIGINS.some((o) => origin === o || origin.startsWith(o + ":"));
+  return {
+    // Unbekannte Herkunft bekommt die Hauptadresse zurueck — der Browser lehnt dann ab.
+    "Access-Control-Allow-Origin": ok ? origin : ERLAUBTE_ORIGINS[0],
+    "Access-Control-Allow-Methods": "GET,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin",
+  };
+}
 const ALLOWED = /^https:\/\/query[12]\.finance\.yahoo\.com\//;
 const SESSION_TTL = 6 * 60 * 60 * 1000;
 
@@ -45,12 +60,14 @@ function withCrumb(target, crumb) {
 
 export default {
   async fetch(req) {
-    if (req.method === "OPTIONS") return new Response(null, { headers: CORS });
+    const CORS = cors(req.headers.get("Origin") || "");
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    if (req.method !== "GET") return new Response("nur GET", { status: 405, headers: CORS });
 
     const target = new URL(req.url).searchParams.get("url");
     if (!ALLOWED.test(target || ""))
       return new Response("bad url - erlaubt ist nur query1/query2.finance.yahoo.com",
-        { status: 400, headers: CORS });
+        { status: 403, headers: CORS });
 
     const headers = {
       "User-Agent": UA,
