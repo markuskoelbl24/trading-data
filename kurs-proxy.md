@@ -51,6 +51,12 @@ Umgekehrt nimmt er Yahoo eine Hürde ab: Weist Yahoo ihn ab (401/403/429 — das
 bei Abrufen aus Rechenzentren vor, und Cloudflare ist eines), holt er sich einmal
 Cookie und Crumb und fragt damit erneut.
 
+Dass das aus Cloudflare heraus wirklich klappt, ist geprüft (17.12.2026): Ein Abruf,
+der zwingend eine Yahoo-Sitzung braucht (`/v7/finance/quote`), kommt über die Fassung
+ohne Rückfall mit **401** zurück, über diese hier mit **200** und echten Daten. Ein
+schlichtes `fetch` als Worker reicht also nicht — das ist der Grund, diese Datei zu
+nehmen und keine selbstgebaute Kurzfassung.
+
 Ebenso ist die Liste der erlaubten Herkunfts-Adressen im Worker kurz gehalten
 (GitHub Pages und localhost). Läuft das Tool einmal woanders, muss die Zeile dort
 ergänzt werden.
