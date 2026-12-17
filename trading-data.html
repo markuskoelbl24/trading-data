@@ -2036,7 +2036,11 @@ function koAusbuchen(pid){
   if(!(m.openQty>0)){ alert("Diese Position ist bereits geschlossen."); return; }
   openTx(pid,"",{typ:"verkauf",stueck:(m.openQty+"").replace(".",","),kurs:"0",notiz:"Knock-out / wertlos verfallen"});
 }
-function delTx(pid,tid){const p=find(pid);state.tombstones[tid]=Date.now();p.tx=p.tx.filter(x=>x.id!==tid);save();closeSheet();render();syncPushLater();}
+// Eine von Hand geloeschte Buchung darf der naechste CSV-Import nicht zurueckholen.
+// Dafuer wandert die TR-Transaktions-ID mit in die Tombstones: sie wird gesynct und
+// der Importer behandelt sie wie "schon vorhanden". Nur fuer EINZELNE Buchungen —
+// wer eine ganze Position loescht, will sie oft gerade sauber neu importieren.
+function delTx(pid,tid){const p=find(pid);const t=(p.tx||[]).find(x=>x.id===tid);state.tombstones[tid]=Date.now();if(t&&t.trid)state.tombstones[t.trid]=Date.now();p.tx=p.tx.filter(x=>x.id!==tid);save();closeSheet();render();syncPushLater();}
 
 /* ---------- Dividende ---------- */
 function openDiv(pid,did){
@@ -2063,7 +2067,7 @@ function saveDiv(pid,did){
   touch(d);
   save();closeSheet();render();syncPushLater();
 }
-function delDiv(pid,did){const p=find(pid);state.tombstones[did]=Date.now();p.div=p.div.filter(x=>x.id!==did);save();closeSheet();render();syncPushLater();}
+function delDiv(pid,did){const p=find(pid);const d=(p.div||[]).find(x=>x.id===did);state.tombstones[did]=Date.now();if(d&&d.trid)state.tombstones[d.trid]=Date.now();p.div=p.div.filter(x=>x.id!==did);save();closeSheet();render();syncPushLater();}
 
 /* ---------- These & Analyse ----------
    These = warum halte ich das (kurz, formlos). Analyse = datierter Recherche-Stand
@@ -2371,20 +2375,31 @@ function tdSimulate(assign, mutate){
   const isinMap = Object.assign({}, state.settings.isinMap||{}, assign||{});
   const byName={}, byTicker={}, byIsin={};
   for(const p of positions){ const bk=(p.broker||"TR"); const k=tdNorm(p.titel); if(k)byName[bk+"|"+k]=p; if(p.symbol)byTicker[bk+"|"+p.symbol.toUpperCase()]=p; if(p.isin)byIsin[bk+"|"+p.isin]=p; }
-  const seen=new Set(), posMaxDate={}; for(const p of positions){ let mx=""; for(const it of (p.tx||[]).concat(p.div||[])){ if(it.trid)seen.add(it.trid); const d=(it.datum||"").slice(0,10); if(d>mx)mx=d; } posMaxDate[p.id]=mx; }
-  const isNew={}, used={}, now=Date.now();
-  let backfill=0, added=0, skippedSeen=0, skippedBaseline=0, newPos=0, unresolved=0;
+  const seen=new Set(); for(const p of positions) for(const it of (p.tx||[]).concat(p.div||[])) if(it.trid)seen.add(it.trid);
+  // Von Hand geloeschte Buchungen bleiben geloescht: ihre TR-ID steht in den Tombstones.
+  // (Frueher hat das eine Stichtagsregel erledigt — "aelter als der Stand der Position" —,
+  //  die aber auch echte Nachzuegler verschluckt hat: ein am selben Tag gekaufter und
+  //  verkaufter Alphabet-Posten fehlte dauerhaft und kam durch Re-Import nicht zurueck.
+  //  Gefunden 17.12.2026 beim Stueck-fuer-Stueck-Abgleich gegen den TR-Export.)
+  const geloescht=new Set(Object.keys(state.tombstones||{}));
+  const used={}, now=Date.now();
+  let backfill=0, added=0, skippedSeen=0, skippedDeleted=0, newPos=0, unresolved=0;
   for(const c of tdPlan.cand){
+    if(c.trid && geloescht.has(c.trid)){ skippedDeleted++; continue; }
     if(c.trid && seen.has(c.trid)){ skippedSeen++; continue; }
     const bk=(c.broker||"TR");
     const ticker = String(isinMap[c.isin] || (byName[bk+"|"+tdNorm(c.name)]?byName[bk+"|"+tdNorm(c.name)].symbol:"") || (bk!=="TR"?c.isin:"") || "").toUpperCase();
     let p = (bk!=="TR"?null:byIsin[bk+"|"+c.isin]) || (ticker?byTicker[bk+"|"+ticker]:null) || byName[bk+"|"+tdNorm(c.name)];
     if(!p){
       const held = tdPlan.unknown[c.isin] && tdPlan.unknown[c.isin].held;
-      if(!held && !ticker){ unresolved++; continue; }              // verkauft/alt + kein Ticker → überspringen
+      // Ohne Ticker gibt es keinen Kursabruf — bei einer laengst geschlossenen Position
+      // braucht es den aber gar nicht: der realisierte Gewinn steht fest, der Wert ist 0.
+      // Die ISIN reicht als Anker. Vorher fielen genau die Kurz-Trades heraus, deren
+      // Verlust steuerlich zaehlt (17.12.2026: 5 Werte, zusammen rund -440 EUR).
+      if(!held && !ticker && !(bk==="TR" && c.isin)){ unresolved++; continue; }
       p={id:uid(),titel:c.name||ticker||c.isin,symbol:ticker,isin:(bk==="TR"?c.isin:""),branche:"",stop:"",kursAktuell:"",notiz:"",tx:[],div:[],_u:now};
       if(bk!=="TR")p.broker=bk;
-      positions.push(p); if(bk==="TR")byIsin[bk+"|"+c.isin]=p; if(ticker)byTicker[bk+"|"+ticker]=p; isNew[p.id]=true; posMaxDate[p.id]=""; newPos++;
+      positions.push(p); if(bk==="TR")byIsin[bk+"|"+c.isin]=p; if(ticker)byTicker[bk+"|"+ticker]=p; newPos++;
     } else { if(bk==="TR" && !p.isin){ p.isin=c.isin; if(mutate)touch(p); } if(ticker && !p.symbol){ p.symbol=ticker; if(mutate)touch(p); } }
     if(!used[p.id])used[p.id]=new Set();
     if(c.kind==="dividende"){
@@ -2403,14 +2418,13 @@ function tdSimulate(assign, mutate){
       if(m){ if(c.tax)m.steuer=tdFmt(c.tax); if(c.fee&&!(num(m.gebuehr)>0))m.gebuehr=tdFmt(c.fee); if(c.art&&!m.art)m.art=c.art; m.trid=c.trid; if(mutate)touch(m); used[p.id].add(m.id); backfill++; }
       // Nur was wirklich drinsteht: keine leeren gebuehr/steuer-Felder, keine Standard-Notiz.
       // Die aussagekräftige Kapitalmaßnahmen-Notiz bleibt — die will man beim Prüfen sehen.
-      else if(isNew[p.id]||c.datum>(posMaxDate[p.id]||"")){ const t={id:uid(),typ:c.kind,datum:c.datum,stueck:tdFmt(c.stueck),kurs:tdFmt(c.kurs),trid:c.trid,_u:now};
+      else { const t={id:uid(),typ:c.kind,datum:c.datum,stueck:tdFmt(c.stueck),kurs:tdFmt(c.kurs),trid:c.trid,_u:now};
         if(c.fee)t.gebuehr=tdFmt(c.fee); if(c.tax)t.steuer=tdFmt(c.tax); if(c.art)t.art=c.art; if(c.frei)t.notiz="Kapitalmaßnahme – Einstand prüfen";
         (p.tx||(p.tx=[])).push(t); used[p.id].add(t.id); added++; }
-      else skippedBaseline++;
     }
     if(c.trid)seen.add(c.trid);
   }
-  return {backfill, added, skippedSeen, skippedBaseline, newPos, unresolved}; }
+  return {backfill, added, skippedSeen, skippedDeleted, newPos, unresolved}; }
 function tdCsvPick(inp){ const f=inp.files[0]; if(!f)return; inp.value="";
   const rd=new FileReader();
   rd.onload=()=>{ try{ tdPlan=tdBuildPlan(rd.result); tdShowPreview(); }catch(e){ alert("CSV nicht lesbar: "+(e.message||e)); } };
@@ -2421,16 +2435,14 @@ function tdShowPreview(){
   const held=all.filter(u=>u.held).sort((a,b)=>(b.last||"").localeCompare(a.last||""));
   const zu=all.filter(u=>!u.held).sort((a,b)=>(b.last||"").localeCompare(a.last||""));
   const closed=zu.length;
-  // Was NICHT übernommen wird, muss man sehen können. Zwei Regeln werfen stillschweigend
-  // Buchungen weg: geschlossene neue Werte ohne Ticker (die ganze Position entfällt samt
-  // realisiertem Gewinn) und Buchungen, die älter sind als der Stand der Position (Schutz
-  // gegen das Wiedereinspielen von Hand gelöschter Zeilen). Nur als Zahl im Protokoll taugt
-  // das nicht — ein nachträglich fehlender Verkauf fällt sonst nie auf.
+  // Beides benennen statt nur zählen: welche geschlossenen Werte neu dazukommen (die
+  // sieht man sonst nie, sie tauchen nur im realisierten Gewinn auf) und wie viele
+  // Buchungen wegen einer von Hand gelöschten Zeile draußen bleiben.
   const zuTxt=zu.slice(0,3).map(u=>esc(u.name||u.isin)+(u.last?" ("+u.last.slice(8,10)+"."+u.last.slice(5,7)+"."+u.last.slice(0,4)+")":"")).join(", ");
   let h=`<h2>Trades importieren</h2>
     <div class="hint" style="margin-bottom:10px">CSV: ${tdPlan.total} Zeilen. Vorschau:<br>
     · <b>${sim.backfill}</b> Bestandsbuchung(en) bekommen Steuer/ID<br>
-    · <b>${sim.newPos}</b> neue Position(en) · <b>${sim.added}</b> neue Buchung(en)${tdPlan.skipped?"<br>· "+tdPlan.skipped+" schon vorhanden":""}${closed?`<br>· <b>${closed}</b> schon wieder verkaufte Werte <b>nicht</b> angelegt — Gewinn/Verlust daraus fehlt: ${zuTxt}${closed>3?" …":""}`:""}${sim.skippedBaseline?`<br>· <b>${sim.skippedBaseline}</b> Buchung(en) älter als der Stand ihrer Position — <b>nicht</b> ergänzt (von Hand gelöschte Zeilen kommen so nicht zurück)`:""}</div>`;
+    · <b>${sim.newPos}</b> neue Position(en) · <b>${sim.added}</b> neue Buchung(en)${tdPlan.skipped?"<br>· "+tdPlan.skipped+" schon vorhanden":""}${closed?`<br>· davon <b>${closed}</b> schon wieder verkauft — nur für Gewinn/Verlust, ohne Kurs: ${zuTxt}${closed>3?" …":""}`:""}${sim.skippedDeleted?`<br>· <b>${sim.skippedDeleted}</b> von Hand gelöschte Buchung(en) bleiben draußen`:""}</div>`;
   if(held.length){
     h+=`<div class="hint" style="margin:0 0 6px"><b>${held.length} gehaltene neue Werte</b> werden aufgenommen. Yahoo-Ticker optional (für Live-Kurse) — leer = Position ohne Kurs, Käufe/Verkäufe trotzdem drin:</div>`;
     h+=`<div class="hint" id="tdSuggestStat" style="margin:0 0 8px">🔍 suche Ticker-Vorschläge…</div>`;
@@ -2478,7 +2490,7 @@ function tdApplyPlan(){ if(!tdPlan)return;
   const r=tdSimulate(assign, true);
   const kasse=tdKasseAktualisieren(tdPlan);
   save(); render(); syncPushLater(); tdPlan=null; closeSheet();
-  toast("✓ "+r.backfill+" nachgetragen · "+r.added+" neu"+(r.skippedBaseline?" · "+r.skippedBaseline+" übersprungen":"")+(kasse?" · Konto "+kasse:"")); }
+  toast("✓ "+r.backfill+" nachgetragen · "+r.added+" neu"+(r.skippedDeleted?" · "+r.skippedDeleted+" gelöscht gelassen":"")+(kasse?" · Konto "+kasse:"")); }
 
 /* Kontostand und Zinsen aus der CSV auf das Verrechnungskonto schreiben — sonst müsste
    man den Saldo nach jedem Import von Hand nachtragen. Nur das TR-Konto; IBKR bleibt unberührt. */
