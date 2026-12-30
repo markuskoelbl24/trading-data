@@ -1958,6 +1958,11 @@ function savePos(pid){
   // Der Vortagskurs gehört zum Yahoo-Kurs. Von Hand geänderter Kurs oder geänderter/entfernter Ticker →
   // er passt nicht mehr zum Kurs, sonst entsteht eine Tagesveränderung aus zwei verschiedenen Quellen.
   if(!p.symbol || p.symbol!==altSym || p.kursAktuell!==altKurs) p.prevClose=null;
+  // Von Hand gesetzter Kurs zaehlt genauso als Jahresend-Kurs wie ein abgerufener.
+  // Sonst faellt jede Position ohne Yahoo-Ticker (Hebelscheine, nicht notierte Werte)
+  // dauerhaft aus der Jahresrechnung heraus — auch wenn man den Kurs brav pflegt.
+  if(p.kursAktuell!==altKurs && num(p.kursAktuell)>0)
+    (p.yearPx||(p.yearPx={}))[String(new Date().getFullYear())]=+num(p.kursAktuell).toFixed(6);
   touch(p);
   save();closeSheet();render();syncPushLater();
 }
