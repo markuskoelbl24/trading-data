@@ -1961,8 +1961,9 @@ function savePos(pid){
   // Von Hand gesetzter Kurs zaehlt genauso als Jahresend-Kurs wie ein abgerufener.
   // Sonst faellt jede Position ohne Yahoo-Ticker (Hebelscheine, nicht notierte Werte)
   // dauerhaft aus der Jahresrechnung heraus — auch wenn man den Kurs brav pflegt.
-  if(p.kursAktuell!==altKurs && num(p.kursAktuell)>0)
-    (p.yearPx||(p.yearPx={}))[String(new Date().getFullYear())]=+num(p.kursAktuell).toFixed(6);
+  const jahrJetzt=String(new Date().getFullYear());
+  if(num(p.kursAktuell)>0 && (p.kursAktuell!==altKurs || (p.yearPx||{})[jahrJetzt]==null))
+    (p.yearPx||(p.yearPx={}))[jahrJetzt]=+num(p.kursAktuell).toFixed(6);
   touch(p);
   save();closeSheet();render();syncPushLater();
 }
