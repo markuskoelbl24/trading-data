@@ -658,6 +658,7 @@ function yearsAvailable(){
    Buchungen bis einschließlich `end`. Damit ist der Jahresend-Bestand exakt rekonstruierbar;
    fehlen kann nur der Kurs von damals (den halten wir in p.yearPx fest). */
 function stateAsOf(pos,end){
+  const cur=(pos.currency||"EUR").toUpperCase(), live=cur==="EUR"?1:(((state.settings.fxRates||{})[cur])||1);
   const tx=(pos.tx||[]).map((t,i)=>({...t,_i:i})).filter(t=>String(t.datum||"")<=end)
     .sort((a,b)=>(a.datum<b.datum?-1:a.datum>b.datum?1:a._i-b._i));
   const lots=[];
@@ -670,61 +671,90 @@ function stateAsOf(pos,end){
       const lot=lots[0], q=Math.min(qty,lot.q);
       lot.q-=q; qty-=q; if(lot.q<=1e-9)lots.shift();
     }
-    if(qty>1e-9) lots.push({q:qty,price:ku,fps,side});
+    if(qty>1e-9) lots.push({q:qty,price:ku,fps,side,fx:fxVon(t,live)});
   }
   const L=lots.filter(l=>l.side==="long");
   return {openQty:L.reduce((s,l)=>s+l.q,0)-lots.filter(l=>l.side==="short").reduce((s,l)=>s+l.q,0),
-          openCost:L.reduce((s,l)=>s+l.q*(l.price+l.fps),0)};
+          openCost:L.reduce((s,l)=>s+l.q*(l.price+l.fps),0),
+          openCostEur:L.reduce((s,l)=>s+l.q*(l.price+l.fps)*l.fx,0)};
 }
-// Unrealisierter Stand am Jahresende (nur wenn ein Kurs für dieses Jahr festgehalten wurde)
+// Wechselkurs der Positionswährung am Jahresende (EUR je 1 Einheit). Ohne ihn landete die
+// Dollarbewegung im falschen Jahr: 2026 waren das +11 %.
+function yearFx(pos,y){
+  const cur=(pos.currency||"EUR").toUpperCase();
+  if(cur==="EUR") return 1;
+  return (pos.yearFx||{})[y] || (state.settings.fxRates||{})[cur] || 1;
+}
+// Unrealisierter Stand am Jahresende IN EURO (nur wenn ein Kurs für dieses Jahr festgehalten wurde)
 function unrealAtYearEnd(pos,y){
-  const px=(pos.yearPx||{})[y];
-  if(px==null) return null;
+  // Erst der Bestand, dann der Kurs: wer am Stichtag nichts hielt, braucht keinen Kurs.
+  // Andersherum galt jeder unterjährig gekaufte oder verkaufte Wert als "Kurs fehlt"
+  // und fiel samt Wertänderung aus der Jahresrechnung (30.12.2026).
   const a=stateAsOf(pos,y+"-12-31");
   if(a.openQty<=1e-9) return 0;          // nichts gehalten → nichts unrealisiert
-  return a.openQty*px - a.openCost;
+  const px=(pos.yearPx||{})[y];
+  if(px==null) return null;
+  return a.openQty*px*yearFx(pos,y) - a.openCostEur;
 }
-function yearStats(y){
+// Die Jahre bis 2025 laufen als EIN Zeitraum: Jahresend-Kurse gibt es erst ab 31.12.2025
+// (TR-Depotauszug, IBKR-Report). Vor der ersten Buchung war der Bestand null, deshalb ist die
+// Wertänderung vom Start bis Ende 2025 trotzdem exakt — nur nicht auf die Jahre aufteilbar.
+const SAMMEL_BIS="2025";
+function zeitraeume(){
+  const ys=yearsAvailable(), alt=ys.filter(y=>y<=SAMMEL_BIS), neu=ys.filter(y=>y>SAMMEL_BIS);
+  const lab=a=>a.length>1?a[0]+"\u2060–\u2060"+a[a.length-1].slice(2):a[0];
+  return (alt.length?[{key:alt[0]+"-"+alt[alt.length-1],label:lab(alt)}]:[]).concat(neu.map(y=>({key:y,label:y})));
+}
+// Gewählter Zeitraum; ein früher gemerktes Einzeljahr (z.B. "2024") wird zum Sammelzeitraum.
+function zeitraumJetzt(){
+  const j=state.settings.jahr||""; if(!j) return null;
+  const zs=zeitraeume();
+  return zs.find(z=>z.key===j) || (j.slice(0,4)<=SAMMEL_BIS ? zs.find(z=>z.key.includes("-")) : null) || null;
+}
+function yearStats(key){
+  const von=key.slice(0,4), y=key.slice(-4), imZeitraum=d=>{const j=String(d||"").slice(0,4); return j>=von&&j<=y;};
+  const jeJahr={};
   const fx=state.settings.fxRates||{};
   let real=0,divs=0,steuer=0,erstattet=0,trades=0,wert=0,fehlt=0,mitKurs=0,baseWert=0;
-  const vor=String(+y-1);
+  const vor=String(+von-1);
   for(const p of state.positions){
     const cur=(p.currency||"EUR").toUpperCase();
     const rate=cur==="EUR"?1:(fx[cur]>0?fx[cur]:1);
     const m=compute(p);
     for(const t of m.tx){
-      if(String(t.datum||"").slice(0,4)!==y) continue;
-      const r=m.perTx[t.id];
+      if(!imZeitraum(t.datum)) continue;
+      const r=m.perTx[t.id], jt=String(t.datum).slice(0,4);
       // Mit dem Tageskurs DIESES Trades umgerechnet, nicht mit dem heutigen — sonst würde ein
       // vor Jahren geschlossener Trade rückwirkend am heutigen Kurs "neu bewertet".
-      if(r&&r.matched&&r.matched.length){ real+=r.realizedEur; trades++; }
+      if(r&&r.matched&&r.matched.length){ real+=r.realizedEur; trades++; jeJahr[jt]=(jeJahr[jt]||0)+r.realizedEur; }
       steuer+=(num(t.steuer)||0);                          // Steuer nur bei TR (immer EUR)
+      if(state.settings.steuerGlobalOn) jeJahr[jt]=(jeJahr[jt]||0)-(num(t.steuer)||0);
     }
-    for(const d of (p.div||[])) if(String(d.datum||"").slice(0,4)===y) divs+=(num(d.netto)||0)*fxVon(d,rate);
-    for(const d of (p.taxOpt||[])) if(String(d.datum||"").slice(0,4)===y) erstattet+=(num(d.betrag)||0);   // TR-Erstattungen (Cash-Konto)
-    real+=(+((p.archiv||{})[y])||0);                       // verdichtete frühere Phasen (immer TR/EUR)
-    divs+=(+((p.archivDiv||{})[y])||0);                    // verdichtete Dividenden (immer TR/EUR)
+    for(const d of (p.div||[])) if(imZeitraum(d.datum)) divs+=(num(d.netto)||0)*fxVon(d,rate);
+    for(const d of (p.taxOpt||[])) if(imZeitraum(d.datum)){                 // TR-Erstattungen (Cash-Konto)
+      const b=num(d.betrag)||0, jd=String(d.datum).slice(0,4); erstattet+=b;
+      if(state.settings.steuerGlobalOn) jeJahr[jd]=(jeJahr[jd]||0)+b; }
+    for(const [j,b] of Object.entries(p.archiv||{})) if(imZeitraum(j)){ real+=(+b||0); jeJahr[j]=(jeJahr[j]||0)+(+b||0); }   // verdichtete frühere Phasen (immer TR/EUR)
+    for(const [j,b] of Object.entries(p.archivDiv||{})) if(imZeitraum(j)) divs+=(+b||0);                                     // verdichtete Dividenden (immer TR/EUR)
     if(p.cash) continue;                                   // Cash hat keine Kursänderung
     // Wertänderung = unrealisiert am Jahresende − unrealisiert am Vorjahresende.
     // Zusammen mit „realisiert" ergibt das die vollständige Jahresperformance.
-    // (Näherung mit dem HEUTIGEN Kurs, nicht dem Jahresend-Kurs — Fremdwährung wird hier noch
-    // nicht taggenau geführt, da dafür ein FX-Kurs je Jahreswechsel fehlt. Wirkt sich nur auf
-    // die Jahres-Tabelle bei Fremdwährungspositionen aus, nicht auf die Portfolio-Gesamtsumme.)
+    // Beides in Euro zum Wechselkurs des jeweiligen Stichtags (yearFx).
     const hatteBestand = stateAsOf(p,y+"-12-31").openQty>1e-9 || stateAsOf(p,vor+"-12-31").openQty>1e-9;
     if(!hatteBestand) continue;
     const uEnd=unrealAtYearEnd(p,y), uVor=unrealAtYearEnd(p,vor);
     if(uEnd==null || uVor==null){ fehlt++; continue; }      // Jahresend-Kurs fehlt → ehrlich ausweisen
-    wert+=(uEnd-uVor)*rate; mitKurs++;
+    wert+=uEnd-uVor; mitKurs++;
     // Depotwert dieser Position zum Jahresanfang -> Basis für die Jahres-Prozentzahl.
     // Nutzt denselben Jahresanfangs-Kurs wie uVor -> nur wenn wert zählt, zählt auch die Basis.
     const aVor=stateAsOf(p,vor+"-12-31");
-    if(aVor.openQty>1e-9) baseWert += aVor.openQty*((p.yearPx||{})[vor])*rate;
+    if(aVor.openQty>1e-9) baseWert += aVor.openQty*((p.yearPx||{})[vor])*yearFx(p,vor);
   }
   const steuerZ=state.settings.steuerGlobalOn;
   if(steuerZ) real-=(steuer-erstattet);                    // derselbe Schalter wie oben: netto, sonst brutto
   const gesamt=real+divs+wert;
   const gesamtPct=baseWert>0?gesamt/baseWert*100:NaN;
-  return {real,divs,steuer,erstattet,steuerZ,trades,wert,fehlt,mitKurs,gesamt,baseWert,gesamtPct};
+  return {real,divs,steuer,erstattet,steuerZ,trades,wert,fehlt,mitKurs,gesamt,baseWert,gesamtPct,jeJahr};
 }
 function setJahr(y){ state.settings.jahr=y; save(); render(); }
 
@@ -837,10 +867,10 @@ function render(){
   const upd=kursStempel.length?Math.max(...kursStempel):state.settings.pricesUpdated;
   total.innerHTML=`
     <div class="row"><b style="font-size:14px">Portfolio</b>${(()=>{
-        const ys=yearsAvailable(); if(!ys.length) return "";
-        const jy=state.settings.jahr||"";
+        const zs=zeitraeume(); if(!zs.length) return "";
+        const jy=(zeitraumJetzt()||{key:""}).key;
         return `<div class="yearseg"><button class="${jy===""?"on":""}" onclick="setJahr('')">Gesamt</button>`+
-          ys.map(y=>`<button class="${jy===y?"on":""}" onclick="setJahr('${y}')">${y}</button>`).join("")+`</div>`;
+          zs.map(z=>`<button class="${jy===z.key?"on":""}" onclick="setJahr('${z.key}')">${z.label}</button>`).join("")+`</div>`;
       })()}
       <span id="syncStatus" class="lbl" style="font-size:11.5px;color:var(--muted)">${esc(syncHalt)}</span>
       <div class="spacer"></div>
@@ -856,20 +886,21 @@ function render(){
         ${tCash?`<span><i class="dot cash"></i>Cash <b>${feur(tCash)}</b> <span class="badge">${pct.format(100-q)} %</span></span>`:""}</div>`;
     })()}
     ${(()=>{                                   // Jahr gewählt → Jahres-Zahlen statt Depot-Zahlen
-      const jy=state.settings.jahr||"";
+      const zr=zeitraumJetzt(), jy=zr?zr.label:"";
       if(!jy) return `<div class="kpis">
       <div class="kpi"><div class="k">Realisiert</div><div class="v ${cls(tReal)}">${signEur(tReal)}</div></div>
       <div class="kpi"><div class="k">Unrealisiert</div><div class="v ${cls(tUnreal)}">${signEur(tUnreal)}</div></div>
       <div class="kpi"><div class="k">Gesamt</div><div class="v ${cls(tGes)}">${signEur(tGes)}</div>${isNaN(tGesPct)?"":`<div class="v2">${fpct(tGesPct)}</div>`}</div>
     </div>`;
-      const y=yearStats(jy);
+      const y=yearStats(zr.key);
       return `<div class="kpis">
       <div class="kpi"><div class="k">Realisiert ${jy}</div><div class="v ${cls(y.real)}">${signEur(y.real)}</div></div>
       <div class="kpi"><div class="k">Wertänderung ${jy}</div><div class="v ${cls(y.wert)}">${y.mitKurs?signEur(y.wert):"–"}</div></div>
       <div class="kpi"><div class="k">Gesamt ${jy}</div><div class="v ${cls(y.gesamt)}">${signEur(y.gesamt)}</div>${isNaN(y.gesamtPct)?"":`<div class="v2">${fpct(y.gesamtPct)}</div>`}</div>
     </div>
     <div class="hint" style="margin-top:6px">${y.trades} abgeschlossene Trade(s) · Dividenden ${feur(y.divs)} · Steuer ${feur(y.steuer)} einbehalten${y.erstattet?`, ${feur(y.erstattet)} erstattet`:""} (${y.steuerZ?"netto abgezogen":"nicht abgezogen"})${
-      y.fehlt?` · <span class="red">${y.fehlt} Position(en) ohne Jahresend-Kurs</span> — die Wertänderung ist dort noch nicht drin (Kurse werden ab jetzt je Jahr festgehalten).`:""}</div>`;
+      zr.key.includes("-")?` · Realisiert je Jahr: ${Object.keys(y.jeJahr).sort().map(j=>j+" "+signEur(y.jeJahr[j])).join(" · ")}`:""}${
+      y.fehlt?` · <span class="red">${y.fehlt} Position(en) ohne Jahresend-Kurs</span> — die Wertänderung ist dort noch nicht drin.`:""}</div>`;
     })()}
 
     <div class="fusszeile">
@@ -988,9 +1019,9 @@ function render(){
     list.appendChild(t);
   }
   // Werte der fixierten Leiste nachziehen (Leiste selbst wird NICHT neu gebaut → Fokus bleibt)
-  const jy0=state.settings.jahr||"";
+  const zr0=zeitraumJetzt(), jy0=zr0?zr0.label:"";
   _dispCur="EUR";   // Summen sind immer in Euro — sonst erbt die Leiste die Waehrung der zuletzt gezeichneten Karte
-  const _ys=jy0?yearStats(jy0):null;
+  const _ys=zr0?yearStats(zr0.key):null;
   const _f=_schmal()?signEurKurz:signEur;
   const setv=(id,val,klass)=>{const e=document.getElementById(id); if(e){e.textContent=_f(val); e.className="v "+cls(klass===undefined?val:klass);}};
   if(document.getElementById("sk_r")){
@@ -1624,7 +1655,9 @@ async function refreshPrices(auto){
       p.kursAktuell=(+(val.toFixed(val<10?4:2))+"").replace(".",","); p.fxFrom=from; p.kursTime=q.time||Date.now(); p.prevClose=(pv!=null?+pv.toFixed(4):null);
       // Kurs unter dem laufenden Jahr ablegen: der letzte Abruf eines Jahres ist damit
       // automatisch der Jahresend-Kurs — Grundlage für die Wertänderung je Jahr.
-      (p.yearPx||(p.yearPx={}))[String(new Date().getFullYear())]=+val.toFixed(6);
+      const jj=String(new Date().getFullYear());
+      (p.yearPx||(p.yearPx={}))[jj]=+val.toFixed(6);
+      if(pcur!=="EUR" && fx[pcur]) (p.yearFx||(p.yearFx={}))[jj]=fx[pcur];
       ok++;
     }
     state.settings.pricesUpdated=Date.now();
@@ -2057,7 +2090,11 @@ function savePos(pid){
   // dauerhaft aus der Jahresrechnung heraus — auch wenn man den Kurs brav pflegt.
   const jahrJetzt=String(new Date().getFullYear());
   if(num(p.kursAktuell)>0 && (p.kursAktuell!==altKurs || (p.yearPx||{})[jahrJetzt]==null))
+  {
     (p.yearPx||(p.yearPx={}))[jahrJetzt]=+num(p.kursAktuell).toFixed(6);
+    const c=(p.currency||"EUR").toUpperCase(), f=(state.settings.fxRates||{})[c];
+    if(c!=="EUR" && f) (p.yearFx||(p.yearFx={}))[jahrJetzt]=f;
+  }
   touch(p);
   save();closeSheet();render();syncPushLater();
 }
