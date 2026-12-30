@@ -715,7 +715,7 @@ function yearStats(key){
   const von=key.slice(0,4), y=key.slice(-4), imZeitraum=d=>{const j=String(d||"").slice(0,4); return j>=von&&j<=y;};
   const jeJahr={};
   const fx=state.settings.fxRates||{};
-  let real=0,divs=0,steuer=0,erstattet=0,trades=0,wert=0,fehlt=0,mitKurs=0,baseWert=0;
+  let real=0,divs=0,zins=0,abgewaehlt=0,devisen=0,steuer=0,erstattet=0,trades=0,wert=0,fehlt=0,mitKurs=0,baseWert=0;
   const vor=String(+von-1);
   for(const p of state.positions){
     const cur=(p.currency||"EUR").toUpperCase();
@@ -730,12 +730,19 @@ function yearStats(key){
       steuer+=(num(t.steuer)||0);                          // Steuer nur bei TR (immer EUR)
       if(state.settings.steuerGlobalOn) jeJahr[jt]=(jeJahr[jt]||0)-(num(t.steuer)||0);
     }
-    for(const d of (p.div||[])) if(imZeitraum(d.datum)) divs+=(num(d.netto)||0)*fxVon(d,rate);
+    // Dieselben Häkchen wie in compute(): Zinsen, Dividenden (global oder je Position) und
+    // Sondererträge. Sonst zählen die Zeiträume anders als „Gesamt" (30.12.2026).
+    const zaehlt=!p.divOff && !(p.cash?state.settings.zinsGlobalOff:state.settings.divGlobalOff);
+    for(const d of (p.div||[])) if(imZeitraum(d.datum)){
+      const b=(num(d.netto)||0)*fxVon(d,rate);
+      if(!zaehlt || (!p.cash && state.settings.sonderGlobalOff && istBonusDiv(d))) abgewaehlt+=b;
+      else if(p.cash) zins+=b; else divs+=b; }
+    if(p.cash) devisen+=m.devisen||0;                      // nur als Summe bekannt, nicht je Jahr
     for(const d of (p.taxOpt||[])) if(imZeitraum(d.datum)){                 // TR-Erstattungen (Cash-Konto)
       const b=num(d.betrag)||0, jd=String(d.datum).slice(0,4); erstattet+=b;
       if(state.settings.steuerGlobalOn) jeJahr[jd]=(jeJahr[jd]||0)+b; }
     for(const [j,b] of Object.entries(p.archiv||{})) if(imZeitraum(j)){ real+=(+b||0); jeJahr[j]=(jeJahr[j]||0)+(+b||0); }   // verdichtete frühere Phasen (immer TR/EUR)
-    for(const [j,b] of Object.entries(p.archivDiv||{})) if(imZeitraum(j)) divs+=(+b||0);                                     // verdichtete Dividenden (immer TR/EUR)
+    for(const [j,b] of Object.entries(p.archivDiv||{})) if(imZeitraum(j)){ if(zaehlt) divs+=(+b||0); else abgewaehlt+=(+b||0); }                                     // verdichtete Dividenden (immer TR/EUR)
     if(p.cash) continue;                                   // Cash hat keine Kursänderung
     // Wertänderung = unrealisiert am Jahresende − unrealisiert am Vorjahresende.
     // Zusammen mit „realisiert" ergibt das die vollständige Jahresperformance.
@@ -752,9 +759,9 @@ function yearStats(key){
   }
   const steuerZ=state.settings.steuerGlobalOn;
   if(steuerZ) real-=(steuer-erstattet);                    // derselbe Schalter wie oben: netto, sonst brutto
-  const gesamt=real+divs+wert;
+  const gesamt=real+divs+zins+wert;
   const gesamtPct=baseWert>0?gesamt/baseWert*100:NaN;
-  return {real,divs,steuer,erstattet,steuerZ,trades,wert,fehlt,mitKurs,gesamt,baseWert,gesamtPct,jeJahr};
+  return {real,divs,zins,abgewaehlt,devisen,steuer,erstattet,steuerZ,trades,wert,fehlt,mitKurs,gesamt,baseWert,gesamtPct,jeJahr};
 }
 function setJahr(y){ state.settings.jahr=y; save(); render(); }
 
@@ -898,9 +905,10 @@ function render(){
       <div class="kpi"><div class="k">Wertänderung ${jy}</div><div class="v ${cls(y.wert)}">${y.mitKurs?signEur(y.wert):"–"}</div></div>
       <div class="kpi"><div class="k">Gesamt ${jy}</div><div class="v ${cls(y.gesamt)}">${signEur(y.gesamt)}</div>${isNaN(y.gesamtPct)?"":`<div class="v2">${fpct(y.gesamtPct)}</div>`}</div>
     </div>
-    <div class="hint" style="margin-top:6px">${y.trades} abgeschlossene Trade(s) · Dividenden ${feur(y.divs)} · Steuer ${feur(y.steuer)} einbehalten${y.erstattet?`, ${feur(y.erstattet)} erstattet`:""} (${y.steuerZ?"netto abgezogen":"nicht abgezogen"})${
+    <div class="hint" style="margin-top:6px">${y.trades} abgeschlossene Trade(s) · Dividenden ${feur(y.divs)}${y.zins?` · Zinsen ${feur(y.zins)}`:""}${Math.abs(y.abgewaehlt)>=0.005?` · abgewählt ${feur(y.abgewaehlt)}`:""} · Steuer ${feur(y.steuer)} einbehalten${y.erstattet?`, ${feur(y.erstattet)} erstattet`:""} (${y.steuerZ?"netto abgezogen":"nicht abgezogen"})${
       zr.key.includes("-")?` · Realisiert je Jahr: ${Object.keys(y.jeJahr).sort().map(j=>j+" "+signEur(y.jeJahr[j])).join(" · ")}`:""}${
-      y.fehlt?` · <span class="red">${y.fehlt} Position(en) ohne Jahresend-Kurs</span> — die Wertänderung ist dort noch nicht drin.`:""}</div>`;
+      y.fehlt?` · <span class="red">${y.fehlt} Position(en) ohne Jahresend-Kurs</span> — die Wertänderung ist dort noch nicht drin.`:""}${
+      Math.abs(y.devisen)>=0.5?` · Währungsergebnis der Konten (${signEur(y.devisen)} seit Beginn) steht nur unter „Gesamt“.`:""}</div>`;
     })()}
 
     <div class="fusszeile">
