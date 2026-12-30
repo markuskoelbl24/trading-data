@@ -410,7 +410,7 @@ function load(){
   if(!s.settings.dayMode)s.settings.dayMode="pct";
   if(!s.settings.gesMode)s.settings.gesMode="eur";
   if(!s.settings.collapsed)s.settings.collapsed={};
-  if(!s.settings.gh)s.settings.gh={token:"",repo:"",path:"trading.json",branch:"main"}; // Sync-Config (lokal, NICHT gesynct)
+  if(!s.settings.gh)s.settings.gh={token:"",repo:"",path:"trading-data.json",branch:"main"}; // Sync-Config (lokal, NICHT gesynct)
   if(s.settings.autoSync===undefined)s.settings.autoSync=true;  // nach Änderungen automatisch hochladen
   if(!s.tombstones)s.tombstones={};   // id -> Löschzeitpunkt (ms), gegen Lösch-Zombies beim Merge
   return s;
@@ -842,7 +842,7 @@ function render(){
         return `<div class="yearseg"><button class="${jy===""?"on":""}" onclick="setJahr('')">Gesamt</button>`+
           ys.map(y=>`<button class="${jy===y?"on":""}" onclick="setJahr('${y}')">${y}</button>`).join("")+`</div>`;
       })()}
-      <span id="syncStatus" class="lbl" style="font-size:11.5px;color:var(--muted)"></span>
+      <span id="syncStatus" class="lbl" style="font-size:11.5px;color:var(--muted)">${esc(syncHalt)}</span>
       <div class="spacer"></div>
       ${syncReady()?`<button class="btn ghost" style="padding:5px 10px" onclick="fullSync(true)">⇅ Sync</button>`:""}
       ${hasSym?`<button id="refreshBtn" class="btn ghost" style="padding:5px 10px" onclick="refreshPrices()">⟳ Kurse</button>`:""}
@@ -1676,7 +1676,7 @@ function pickSym(store){
 /* ---------- GitHub-Sync (privates Repo, nur Positionen; Keys bleiben lokal) ---------- */
 let syncBusy=false, pushTimer=null;
 function ghCfg(){const g=state.settings.gh||{};return {token:(g.token||"").trim(),repo:(g.repo||"").trim(),
-  path:(g.path||"trading.json").trim(),branch:(g.branch||"main").trim()};}
+  path:(g.path||"trading-data.json").trim(),branch:(g.branch||"main").trim()};}
 function syncReady(){const c=ghCfg();return !!(c.token&&c.repo&&c.path);}
 function b64encode(str){ // in Blöcken kodieren, sonst sprengt fromCharCode.apply bei großen Daten den Call-Stack (v.a. mobil)
   const bytes=new TextEncoder().encode(str); let bin=""; const CH=0x8000;
@@ -1800,7 +1800,8 @@ async function ghGet(){
   // Cache umgehen: eindeutiger Parameter + no-store → GitHub liefert die AKTUELLE sha (nicht die gecachte)
   const url=`https://api.github.com/repos/${owner}/${repo}/contents/${encodeURIComponent(c.path)}?ref=${encodeURIComponent(c.branch)}&_=${Date.now()}`;
   const r=await fetch(url,{cache:"no-store",headers:{Authorization:"Bearer "+c.token,Accept:"application/vnd.github+json"}});
-  if(r.status===404) return {data:{positions:[],tombstones:{}}, sha:null};
+  // „Nicht gefunden" ist nicht „leer": meist ist der Dateiname vertippt. fullSync fragt nach.
+  if(r.status===404) return {data:{positions:[],tombstones:{}}, sha:null, fehlt:true};
   if(!r.ok) throw new Error("GET "+r.status+" "+(await r.text()).slice(0,140));
   const j=await r.json();
   // Ab 1 MB packt GitHub den Inhalt NICHT mehr in die JSON-Antwort (content leer,
@@ -1824,6 +1825,43 @@ async function ghGet(){
   catch(e){ throw new Error("Der Stand im Repo ist unlesbar — Abgleich abgebrochen, damit nichts überschrieben wird."); }
   if(kb>90000) setSyncStatus("Datei "+Math.round(kb/1024)+" MB — nah an der Grenze von 100 MB");
   return {data, sha:j.sha};
+}
+// Welche .json-Dateien liegen im Repo? Unterscheidet zugleich „Datei fehlt" von
+// „Repo/Branch/Token falsch" — GitHub meldet beides als 404.
+async function ghJsonDateien(){
+  const c=ghCfg(); const [owner,repo]=c.repo.split("/");
+  const r=await fetch(`https://api.github.com/repos/${owner}/${repo}/contents/?ref=${encodeURIComponent(c.branch)}&_=${Date.now()}`,
+    {cache:"no-store",headers:{Authorization:"Bearer "+c.token,Accept:"application/vnd.github+json"}});
+  if(r.ok){ const l=await r.json(); return (Array.isArray(l)?l:[]).filter(f=>f.type==="file"&&/\.json$/i.test(f.name)).map(f=>f.name); }
+  const txt=await r.text();
+  if(r.status===404 && /empty/i.test(txt)) return [];                    // frisches, noch leeres Repo
+  if(r.status===404) throw new Error("Repo „"+c.repo+"“ oder Branch „"+c.branch+"“ nicht gefunden — oder der Token darf nicht darauf zugreifen.");
+  throw new Error("GET "+r.status+" "+txt.slice(0,140));
+}
+// Anzahl Tippfehler zwischen zwei Namen (Levenshtein)
+function tippAbstand(a,b){
+  a=a.toLowerCase(); b=b.toLowerCase();
+  let z=Array.from({length:b.length+1},(_,j)=>j);
+  for(let i=1;i<=a.length;i++){ const n=[i];
+    for(let j=1;j<=b.length;j++) n[j]=Math.min(z[j]+1,n[j-1]+1,z[j-1]+(a[i-1]===b[j-1]?0:1));
+    z=n; }
+  return z[b.length];
+}
+// Datei fehlt im Repo → "neu laden" (anderer Name gewählt), "anlegen" oder "stopp".
+// Der stille Hintergrund-Sync legt nie eine Datei an und fragt auch nicht dazwischen:
+// er hält an und zeigt es oben neben dem Sync-Knopf. Ausnahme: ein leeres Gerät hat keine
+// Kopfzeile, dort bliebe der Hinweis unsichtbar — also doch fragen.
+async function klaereFehlendeDatei(manual){
+  const c=ghCfg(), da=await ghJsonDateien();
+  if(!manual && state.positions.length) return "stopp";
+  const nah=da.map(n=>[tippAbstand(n,c.path),n]).filter(x=>x[0]<=3).sort((x,y)=>x[0]-y[0])[0];
+  if(nah && confirm("Die Datei „"+c.path+"“ gibt es im Repo nicht.\n\nGemeint ist wohl „"+nah[1]+"“ — diese verwenden?")){
+    state.settings.gh.path=nah[1]; save();
+    const feld=document.getElementById("f_ghpath"); if(feld) feld.value=nah[1];
+    return "neu laden";
+  }
+  return confirm("Datei „"+c.path+"“ neu anlegen?\n\nNur richtig, wenn du den Sync zum ersten Mal einrichtest."+
+    (da.length?"\n\nSchon im Repo: "+da.join(", "):"")) ? "anlegen" : "stopp";
 }
 async function ghPut(payload, sha){
   const c=ghCfg();
@@ -1883,9 +1921,16 @@ async function fullSync(manual){
   if(syncBusy || !syncReady()){ if(manual&&!syncReady())alert("Bitte zuerst Repo + Token im Backup-Menü eintragen."); return; }
   syncBusy=true; setSyncStatus("Sync…");
   try{
-    let done=false, lastErr=null;
+    let done=false, lastErr=null, neuOk=false;
     for(let attempt=0; attempt<5 && !done; attempt++){
-      const {data:remote,sha}=await ghGet();     // cache-umgehend → aktuelle sha
+      const {data:remote,sha,fehlt}=await ghGet();     // cache-umgehend → aktuelle sha
+      if(fehlt && !neuOk){
+        const wahl=await klaereFehlendeDatei(manual);
+        if(wahl==="neu laden") continue;
+        if(wahl==="stopp"){ syncHalt="⚠ Datei „"+ghCfg().path+"“ fehlt im Repo"; setSyncStatus(syncHalt); return; }
+        neuOk=true;
+      }
+      syncHalt="";
       const merged=mergeStates(Object.assign({positions:state.positions,tombstones:state.tombstones,
         collapsed:state.settings.collapsed,collapsedAt:state.settings.collapsedAt},
         gflagsVon(state.settings)), remote);
@@ -1922,6 +1967,7 @@ function syncPushLater(){ // nach Änderungen automatisch (gebündelt) hochladen
   clearTimeout(pushTimer);
   pushTimer=setTimeout(()=>fullSync(false), 1500);
 }
+let syncHalt="";   // bleibt stehen, bis der Abgleich wieder läuft (render() baut die Kopfzeile neu)
 function setSyncStatus(t){ const e=document.getElementById("syncStatus"); if(e)e.textContent=t; }
 
 /* ---------- Modal-Infrastruktur ---------- */
@@ -2189,10 +2235,10 @@ function openBackup(){
     <div style="border-top:1px solid var(--line);margin:4px 0 14px;padding-top:14px">
       <div class="row" style="margin-bottom:8px"><b>Sync über GitHub</b><div class="spacer"></div>
         <button class="btn ${state.settings.autoSync?"":"sec"} sm" onclick="toggleAutoSync()">Auto: ${state.settings.autoSync?"An":"Aus"}</button></div>
-      <div class="hint" style="margin:0 0 10px">Deine Positionen werden im privaten Repo „trading-sync" gesichert — <b>nur die Positionen</b>, nicht dein Token/API-Key.</div>
+      <div class="hint" style="margin:0 0 10px">Deine Positionen werden in deinem <b>privaten</b> Repo gesichert — <b>nur die Positionen</b>, nicht dein Token/API-Key.</div>
       <div class="two">
-        <div class="field"><label>Repo (owner/name)</label><input id="f_ghrepo" value="${esc((state.settings.gh||{}).repo||"")}" placeholder="markus/trading-data" autocomplete="off"></div>
-        <div class="field"><label>Datei</label><input id="f_ghpath" value="${esc((state.settings.gh||{}).path||"trading.json")}" autocomplete="off"></div>
+        <div class="field"><label>Repo (owner/name)</label><input id="f_ghrepo" value="${esc((state.settings.gh||{}).repo||"")}" placeholder="name/daten" autocomplete="off"></div>
+        <div class="field"><label>Datei</label><input id="f_ghpath" value="${esc((state.settings.gh||{}).path||"trading-data.json")}" autocomplete="off"></div>
       </div>
       <div class="two">
         <div class="field"><label>Branch</label><input id="f_ghbranch" value="${esc((state.settings.gh||{}).branch||"main")}" autocomplete="off"></div>
@@ -2250,7 +2296,7 @@ async function testProxy(){
 function toggleAutoSync(){state.settings.autoSync=!state.settings.autoSync;save();openBackup();}
 function saveGh(){
   state.settings.gh={token:val("f_ghtoken").trim(),repo:val("f_ghrepo").trim(),
-    path:val("f_ghpath").trim()||"trading.json",branch:val("f_ghbranch").trim()||"main"};
+    path:val("f_ghpath").trim()||"trading-data.json",branch:val("f_ghbranch").trim()||"main"};
   save();toast("✓ Sync gespeichert");openBackup();
 }
 function exportJson(){
