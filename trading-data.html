@@ -1722,6 +1722,44 @@ function mergeList(a,b,tomb){
   }
   return liste.filter(it=>!it.trid || proTrid[it.trid]===it);
 }
+// Wie viel Handarbeit steckt in einer Position? Entscheidet, welche Fassung bei
+// einer Dublette gewinnt — die gepflegte, nicht die frisch aus der CSV gebaute.
+function pflegegrad(p){
+  let n=0;
+  for(const f of ["notiz","these","analyse","branche","stop","symbol"]) if(String(p[f]||"").trim())n++;
+  if(p.yearPx && Object.keys(p.yearPx).length) n++;
+  return n;
+}
+// Zwei Positionen fuer denselben Wert im selben Depot sind dieselbe Position.
+// Das passiert, wenn ein Geraet seinen Speicher verliert und die CSV neu importiert:
+// jede Position bekommt dabei eine neue Kennung, der Abgleich sieht sie als fremd an
+// und behaelt beide (30.12.2026: aus 650 wurden 1210). Auf Buchungsebene gibt es
+// dieses Netz schon ueber die Broker-Nummer — hier dieselbe Idee eine Ebene hoeher.
+// Die Buchungen der Dublette wandern in die gepflegte Fassung, dublettensicher
+// ueber trid; die Dublette selbst entfaellt. Kein Tombstone: kommt sie von einem
+// anderen Geraet nochmal, wird sie wieder zusammengefuehrt.
+function entdoppeln(positions, tomb){
+  const gruppen={};
+  for(const p of positions){
+    if(p.cash || !p.isin) continue;
+    const k=((p.broker||"TR").toUpperCase())+"|"+p.isin;
+    (gruppen[k]||(gruppen[k]=[])).push(p);
+  }
+  const raus=new Set();
+  for(const k in gruppen){
+    const g=gruppen[k]; if(g.length<2) continue;
+    // deterministisch sortieren, damit jedes Geraet dieselbe Fassung behaelt
+    g.sort((a,b)=> (pflegegrad(b)-pflegegrad(a)) || (String(a.id)<String(b.id)?-1:1));
+    const sieger=g[0];
+    for(const v of g.slice(1)){
+      sieger.tx    = mergeList(sieger.tx,     v.tx,     tomb);
+      sieger.div   = mergeList(sieger.div,    v.div,    tomb);
+      sieger.taxOpt= mergeList(sieger.taxOpt, v.taxOpt, tomb);
+      raus.add(v.id);
+    }
+  }
+  return raus.size ? positions.filter(p=>!raus.has(p.id)) : positions;
+}
 // Gesamt-Merge zweier Zustände
 function mergeStates(local,remote){
   const tomb={};
@@ -1751,7 +1789,7 @@ function mergeStates(local,remote){
   // Zuklapp-Zustand: die zuletzt geänderte Ansicht gewinnt (Last-Writer-Wins per Zeitstempel)
   const lAt=local.collapsedAt||0, rAt=remote.collapsedAt||0;
   const collapsed = rAt>lAt ? (remote.collapsed||{}) : (local.collapsed||{});
-  return Object.assign({positions, tombstones:tomb, collapsed, collapsedAt:Math.max(lAt,rAt)},
+  return Object.assign({positions:entdoppeln(positions,tomb), tombstones:tomb, collapsed, collapsedAt:Math.max(lAt,rAt)},
     gflagsMerge(local, remote));
 }
 
@@ -1851,6 +1889,16 @@ async function fullSync(manual){
       const merged=mergeStates(Object.assign({positions:state.positions,tombstones:state.tombstones,
         collapsed:state.settings.collapsed,collapsedAt:state.settings.collapsedAt},
         gflagsVon(state.settings)), remote);
+      // Letztes Netz: wenn der Abgleich die Positionszahl sprunghaft erhoeht, ist
+      // meist ein Geraet mit verlorenem Speicher im Spiel. Lieber einmal fragen als
+      // den Schaden still hochladen (30.12.2026: 650 -> 1210 fiel erst Stunden spaeter auf).
+      const vorher=(remote.positions||[]).length, nachher=merged.positions.length;
+      if(vorher>20 && nachher>vorher+20 && nachher>vorher*1.2 &&
+         !confirm("Der Abgleich würde aus "+vorher+" Positionen "+nachher+" machen (+"+(nachher-vorher)+").\n\n"+
+                  "Das sieht nach doppelten Daten aus — etwa wenn dieses Gerät seinen Speicher verloren und die CSV neu eingelesen hat.\n\n"+
+                  "Trotzdem hochladen?")){
+        setSyncStatus("Sync angehalten"); syncBusy=false; return;
+      }
       state.positions=merged.positions; state.tombstones=merged.tombstones;
       state.settings.collapsed=merged.collapsed; state.settings.collapsedAt=merged.collapsedAt;
       for(const [f,a] of GFLAGS){ state.settings[f]=merged[f]; state.settings[a]=merged[a]; }
