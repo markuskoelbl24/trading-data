@@ -1796,6 +1796,7 @@ function entdoppeln(positions, tomb){
       sieger.tx    = mergeList(sieger.tx,     v.tx,     tomb);
       sieger.div   = mergeList(sieger.div,    v.div,    tomb);
       sieger.taxOpt= mergeList(sieger.taxOpt, v.taxOpt, tomb);
+      for(const f of ["yearPx","yearFx"]) if(v[f]) sieger[f]=Object.assign({}, v[f], sieger[f]||{});
       raus.add(v.id);
     }
   }
@@ -1823,6 +1824,13 @@ function mergeStates(local,remote){
     merged.tx  = mergeList(L&&L.tx,  R&&R.tx,  tomb);
     merged.div = mergeList(L&&L.div, R&&R.div, tomb);
     merged.taxOpt = mergeList(L&&L.taxOpt, R&&R.taxOpt, tomb);
+    // Jahreswerte je Jahr vereinigen statt mit der ganzen Position zu ersetzen: sonst löscht
+    // eine Änderung auf einem Gerät mit älterem Stand nachgetragene Jahre (30.12.2026, SAP).
+    const andere = base===L ? R : L;
+    for(const f of ["yearPx","yearFx"]){
+      const v=Object.assign({}, (andere&&andere[f])||{}, base[f]||{});
+      if(Object.keys(v).length) merged[f]=v;
+    }
     // Position gelöscht? (Tombstone neuer als letzte Änderung UND keine überlebenden Buchungen erzwingen Behalt)
     if(tomb[id] && tomb[id]>=u(base)) continue;
     positions.push(merged);
