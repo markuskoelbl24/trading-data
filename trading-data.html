@@ -119,6 +119,22 @@
   .these-body h4:first-child{margin-top:0}
   .these-datum{font-size:11.5px;color:var(--muted);margin:0 2px 6px}
   .pos.stop{border-color:var(--red)}
+  /* Hebel-Pläne: wartende Karten oben, Bilanz darunter */
+  .planbox{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:11px 13px;margin:12px 0}
+  .planbox>.grp-title{margin:0 0 2px}
+  .planrow{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--line);font-size:13px}
+  .planrow:last-child{border-bottom:none;padding-bottom:2px}
+  .planrow .pl-t{flex:1;min-width:0;color:var(--muted);line-height:1.45}
+  .planrow .pl-t b{color:var(--txt);font-size:14.5px;overflow-wrap:anywhere}
+  .planrow .nb,.planzeile .nb,.planinfo .nb{white-space:nowrap}
+  .planrow .btn{margin:6px 6px 0 0}
+  .planzeile{font-size:12.5px;color:var(--muted);margin:9px 2px 0;line-height:1.5}
+  .planzeile b{color:var(--txt);font-weight:600}
+  .badge.badge-green{color:var(--green);border-color:var(--green)}
+  .planinfo{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:9px 11px;margin:2px 0 11px;
+    font-size:13px;line-height:1.5;min-height:62px}
+  .planinfo .btn{margin-top:6px}
+  .btn-plan{color:var(--muted);background:transparent;border:1px solid var(--line);border-radius:8px;padding:3px 8px;font-size:12px}
   .stopmsg{color:var(--red);font-size:12.5px;margin:8px 2px 0;font-weight:600}
   .badge.badge-red{color:#ffb4b0;border-color:var(--red);background:rgba(240,85,77,.14)}
   .divchip{font-variant-numeric:tabular-nums;background:var(--card2);border:1px solid var(--line);color:var(--txt);border-radius:999px;
@@ -376,6 +392,7 @@
 
 <div class="fab">
   <button class="btn" onclick="openPos()">+ Position</button>
+  <button class="btn sec" onclick="openPlan()" title="Hebelschein planen, bevor du kaufst">🎯 Plan</button>
   <button class="btn sec" onclick="openCash()">+ Cash</button>
 </div>
 
@@ -412,6 +429,7 @@ function load(){
   if(!s.settings.collapsed)s.settings.collapsed={};
   if(!s.settings.gh)s.settings.gh={token:"",repo:"",path:"trading-data.json",branch:"main"}; // Sync-Config (lokal, NICHT gesynct)
   if(s.settings.autoSync===undefined)s.settings.autoSync=true;  // nach Änderungen automatisch hochladen
+  if(!s.plaene)s.plaene=[];           // Hebel-Pläne (Einstiegskarten)
   if(!s.tombstones)s.tombstones={};   // id -> Löschzeitpunkt (ms), gegen Lösch-Zombies beim Merge
   return s;
 }
@@ -834,6 +852,7 @@ function render(){
     list.innerHTML='<div class="empty-all">Noch keine Position.<br>Tippe auf <b>+ Position</b>, dann Käufe/Verkäufe eintragen.</div>';
     return;
   }
+  planIndexBauen();
   // Portfolio-Summe
   let tReal=0,tUnreal=0,tDiv=0,tDivOff=0,tCur=0,tGes=0,tSteuer=0,tCash=0,tZins=0,tZinsOff=0,tBonus=0,tTilg=0;
   // Je Broker getrennt: nur so laesst sich die Zahl mit der jeweiligen Broker-App
@@ -967,6 +986,7 @@ function render(){
     (!p.cash && mm.openQty<=1e-9 && hatVergangenheit ? closedIdx : openIdx).push(idx);
   });
   list.innerHTML="";
+  if(!_q){ const pb=planBox(); if(pb) list.appendChild(pb); }
   // Sortier-Leiste (flache Liste; Branche bleibt in den Daten für spätere Verteilungs-Ansicht)
   const sb=state.settings.sortBy||"size";
   if(openIdx.length){
@@ -1152,7 +1172,8 @@ function setSort(s){state.settings.sortBy=s;save();render();}
 function renderPos(p,m,idx){
   _dispCur=(p.currency||"EUR").toUpperCase();   // diese Karte in Positions-Währung anzeigen
   const el=document.createElement("div");
-  const stopVal=num(p.stop);
+  const plan=m.openQty>0?planVon(p):null;            // Hebel-Plan zu dieser laufenden Position
+  const stopVal=plan?planStop(plan):num(p.stop);
   const belowStop=m.hasKurs && stopVal>0 && m.kurs<stopVal;   // Kurs unter Stop
   el.className="pos"+(m.oversell?" warn":"")+(belowStop?" stop":"")+((state.settings.collapsed||{})[p.id]?" zu":"");
   el.dataset.init=azBuchstabe(p.titel);
@@ -1192,7 +1213,8 @@ function renderPos(p,m,idx){
     }
   }
   const collapsed=(state.settings.collapsed||{})[p.id];
-  const stopBadge = p.stop?` <span class="badge${belowStop?" badge-red":""}">Stop ${feur(num(p.stop))}</span>`:"";
+  const amZiel=plan && m.hasKurs && m.kurs>=plan.ziel;
+  const stopBadge = plan?` <span class="badge${belowStop?" badge-red":amZiel?" badge-green":""}">🎯 ${belowStop?"raus":amZiel?"Ziel erreicht":"raus bei"}${amZiel&&!belowStop?"":" "+pk(stopVal)}</span>`:p.stop?` <span class="badge${belowStop?" badge-red":""}">Stop ${feur(num(p.stop))}</span>`:"";
   const gesWrap = `<span class="ph-ges">Gesamt ${gesHtml(m)}</span>`;
   // Anteil am Depotwert (inkl. Cash) — nur wo es einen Wert gibt
   const anteil = (_depotWert>0 && (m.isCash||m.hasKurs) && m.curVal>0)
@@ -1256,12 +1278,14 @@ function renderPos(p,m,idx){
           return `<span class="divchip ${zaehlt?"":"off"}" title="Einbehaltene Steuer${zaehlt?" — abgezogen, hebt den Break-even":" — nicht abgezogen (Schalter oben)"}">Steuer <span class="amt red">−${emoney(m.steuer).replace("-","")}</span></span>`;})():""}
       </div>
       ${isDead?`<div class="warnmsg">⚠︎ Kein Kurs seit ${fdate(new Date(p.kursDead).toISOString().slice(0,10))} — zählt mit 0 €.</div>`:""}
-      ${belowStop?`<div class="stopmsg">⚠︎ Kurs ${feur(m.kurs)} unter Stop ${feur(stopVal)}</div>`:""}
+      ${belowStop?`<div class="stopmsg">⚠︎ Kurs ${plan?pk(m.kurs):feur(m.kurs)} unter ${plan?"deinem Ausstieg":"Stop"} ${plan?pk(stopVal):feur(stopVal)}${plan?" — dein Plan sagt: raus.":""}</div>`:""}
+      ${plan?planZeile(p,m,plan):""}
       ${m.oversell?`<div class="warnmsg">⚠︎ Es wurde mehr verkauft als (bisher) gekauft — prüfe die Stückzahlen.</div>`:""}
       <div class="pos-actions">
         <button class="btn sm" onclick="openTx('${p.id}')">+ Kauf/Verkauf</button>
         <button class="btn sec sm" onclick="openDiv('${p.id}')">+ Dividende</button>
         <button class="btn sec sm" onclick="openThese('${p.id}')">💭 These</button>
+        ${plan?`<button class="btn sec sm" onclick="openPlan('${plan.id}')">🎯 Plan / Kurs</button>`:m.openQty>0&&istHebel(p)?`<button class="btn sec sm" onclick="openPlan('','${p.id}')">🎯 Plan nachtragen</button>`:""}
         ${isDead?`<button class="btn sec sm" onclick="koAusbuchen('${p.id}')">Wertlos ausbuchen</button>`:""}
       </div>
       ${(p.these||(p.analyse&&p.analyse.text))?`<details ${openDetails.has(p.id+"-these")?"open":""} data-pid="${p.id}-these"><summary>💭 These &amp; Analyse${p.analyse&&p.analyse.datum?` <span class="nb">· zuletzt ${fdate(p.analyse.datum)}</span>`:""}</summary>
@@ -1742,7 +1766,7 @@ function gflagsMerge(local,remote){const o={};
 // Gesynct werden Positionen + Tombstones + der Zuklapp-Zustand (KEINE Token/Keys)
 function syncPayload(){return Object.assign({positions:state.positions, tombstones:state.tombstones||{},
   collapsed:state.settings.collapsed||{}, collapsedAt:state.settings.collapsedAt||0},
-  gflagsVon(state.settings), {syncedAt:Date.now()});}
+  gflagsVon(state.settings), (state.plaene||[]).length?{plaene:state.plaene}:{}, {syncedAt:Date.now()});}
 
 // Zwei Listen (tx bzw. div) nach id + Änderungszeit + Tombstones zusammenführen
 function mergeList(a,b,tomb){
@@ -1838,7 +1862,9 @@ function mergeStates(local,remote){
   // Zuklapp-Zustand: die zuletzt geänderte Ansicht gewinnt (Last-Writer-Wins per Zeitstempel)
   const lAt=local.collapsedAt||0, rAt=remote.collapsedAt||0;
   const collapsed = rAt>lAt ? (remote.collapsed||{}) : (local.collapsed||{});
-  return Object.assign({positions:entdoppeln(positions,tomb), tombstones:tomb, collapsed, collapsedAt:Math.max(lAt,rAt)},
+  // Nach Kennung sortiert, damit alle Geräte dieselbe Reihenfolge schreiben (sonst Leer-Commits im Wechsel)
+  const plaene=mergeList(local.plaene, remote.plaene, tomb).sort((a,b)=>String(a.id)<String(b.id)?-1:1);
+  return Object.assign({positions:entdoppeln(positions,tomb), plaene, tombstones:tomb, collapsed, collapsedAt:Math.max(lAt,rAt)},
     gflagsMerge(local, remote));
 }
 
@@ -1980,7 +2006,7 @@ async function fullSync(manual){
         neuOk=true;
       }
       syncHalt="";
-      const merged=mergeStates(Object.assign({positions:state.positions,tombstones:state.tombstones,
+      const merged=mergeStates(Object.assign({positions:state.positions,plaene:state.plaene,tombstones:state.tombstones,
         collapsed:state.settings.collapsed,collapsedAt:state.settings.collapsedAt},
         gflagsVon(state.settings)), remote);
       // Letztes Netz: wenn der Abgleich die Positionszahl sprunghaft erhoeht, ist
@@ -1993,7 +2019,7 @@ async function fullSync(manual){
                   "Trotzdem hochladen?")){
         setSyncStatus("Sync angehalten"); syncBusy=false; return;
       }
-      state.positions=merged.positions; state.tombstones=merged.tombstones;
+      state.positions=merged.positions; state.tombstones=merged.tombstones; state.plaene=merged.plaene;
       state.settings.collapsed=merged.collapsed; state.settings.collapsedAt=merged.collapsedAt;
       for(const [f,a] of GFLAGS){ state.settings[f]=merged[f]; state.settings[a]=merged[a]; }
       save(); render();
@@ -2101,9 +2127,15 @@ function savePos(pid){
   // Der Vortagskurs gehört zum Yahoo-Kurs. Von Hand geänderter Kurs oder geänderter/entfernter Ticker →
   // er passt nicht mehr zum Kurs, sonst entsteht eine Tagesveränderung aus zwei verschiedenen Quellen.
   if(!p.symbol || p.symbol!==altSym || p.kursAktuell!==altKurs) p.prevClose=null;
-  // Von Hand gesetzter Kurs zaehlt genauso als Jahresend-Kurs wie ein abgerufener.
-  // Sonst faellt jede Position ohne Yahoo-Ticker (Hebelscheine, nicht notierte Werte)
-  // dauerhaft aus der Jahresrechnung heraus — auch wenn man den Kurs brav pflegt.
+  kursVonHand(p, altKurs);
+  touch(p);
+  save();closeSheet();render();syncPushLater();
+}
+// Von Hand gesetzter Kurs zaehlt genauso als Jahresend-Kurs wie ein abgerufener.
+// Sonst faellt jede Position ohne Yahoo-Ticker (Hebelscheine, nicht notierte Werte)
+// dauerhaft aus der Jahresrechnung heraus — auch wenn man den Kurs brav pflegt.
+function kursVonHand(p, altKurs){
+  if(!p.symbol && num(p.kursAktuell)>0 && p.kursAktuell!==altKurs) p.kursHand=Date.now();   // wie alt ist der Handkurs?
   const jahrJetzt=String(new Date().getFullYear());
   if(num(p.kursAktuell)>0 && (p.kursAktuell!==altKurs || (p.yearPx||{})[jahrJetzt]==null))
   {
@@ -2111,8 +2143,6 @@ function savePos(pid){
     const c=(p.currency||"EUR").toUpperCase(), f=(state.settings.fxRates||{})[c];
     if(c!=="EUR" && f) (p.yearFx||(p.yearFx={}))[jahrJetzt]=f;
   }
-  touch(p);
-  save();closeSheet();render();syncPushLater();
 }
 function delPos(pid){
   if(!confirm("Ganze Position mit allen Buchungen löschen?"))return;
@@ -2251,6 +2281,207 @@ function saveThese(pid){
   touch(p); save(); closeSheet(); render(); syncPushLater();
 }
 
+/* ---------- Hebel-Pläne (Einstiegskarten) ----------
+   Vor dem Kauf eines Hebelscheins festhalten: Ausstieg, Ziel, maximaler Verlust. Danach
+   vergleicht das Tool Plan und Wirklichkeit. Eine gute Trefferquote nuetzt nichts, wenn der
+   durchschnittliche Verlust groesser ist als der durchschnittliche Gewinn.
+   Eigene Liste state.plaene statt Felder an der Position, denn der Plan ist ZUERST da — die
+   Position entsteht erst Tage spaeter durch die TR-CSV. Ein Schein wird oft mehrfach
+   gehandelt, deshalb gehoert ein Plan zu EINEM Durchlauf (von Bestand 0 bis wieder 0).
+   Das Ergebnis wird immer frisch gerechnet, nie gespeichert. */
+function istHebel(p){ return !p.cash && (!p.isin || /^DE000/.test(p.isin))
+  && /^(long|short)\s|\b(call|put|turbo|knock|faktor|optionsschein)\b/i.test(p.titel||""); }
+const _pkf=new Intl.NumberFormat("de-DE",{style:"currency",currency:"EUR",minimumFractionDigits:2,maximumFractionDigits:4});
+function pk(n){ return (n==null||isNaN(n))?"–":_pkf.format(n); }        // Scheine kosten oft 0,708 € → nicht auf Cent runden
+function einf(n){ return (n==null||isNaN(n)||n==="")?"":String(+(+n).toFixed(4)).replace(".",","); }
+function tagPlus(iso,n){ const d=new Date(iso+"T12:00:00Z"); d.setUTCDate(d.getUTCDate()+n); return d.toISOString().slice(0,10); }
+// Wer den Ausstieg nachtraeglich senkt, macht aus einem Fehler keinen Plan: der hoechste Wert zaehlt.
+function planStop(pl){ return Math.max(pl.stop, pl.stop0||0); }
+function durchlaeufe(p){
+  const tx=(p.tx||[]).map((t,i)=>({t,i})).sort((a,b)=>a.t.datum<b.t.datum?-1:a.t.datum>b.t.datum?1:a.i-b.i).map(x=>x.t);
+  const out=[]; let l=null, best=0;
+  for(const t of tx){
+    const st=num(t.stueck); if(!(st>0)) continue;
+    if(!l){ l={tx:[],max:0,offen:true}; out.push(l); best=0; }
+    l.tx.push(t); best+=t.typ==="kauf"?st:-st; l.max=Math.max(l.max,best); l.bis=t.datum;
+    if(Math.abs(best)<1e-6){ l.offen=false; l=null; }
+  }
+  for(const x of out) x.kauf=x.tx.find(t=>t.typ==="kauf");
+  return out.filter(x=>x.kauf);
+}
+function kennungPasst(k,isin){ return !!(k&&isin) && (k.length===12?k===isin:k===isin.slice(5,11)); }
+function laufPasst(l,ab){ return l.tx.some(t=>t.typ==="kauf"&&t.datum>=ab)
+  || (l.tx.some(t=>t.typ==="kauf"&&t.datum>=tagPlus(ab,-3)) && (l.offen||l.bis>=ab)); }   // Karte erst nach dem Kauf angelegt
+function planLauf(pl){
+  const p=(pl.pid&&find(pl.pid)) || (pl.isin&&state.positions.find(x=>!x.cash&&(x.broker||"TR")==="TR"&&x.isin===pl.isin))
+    || (!pl.pid&&pl.wkn&&state.positions.find(x=>!x.cash&&kennungPasst(pl.wkn,x.isin)));
+  if(!p) return null;
+  const ls=durchlaeufe(p);
+  const l=(pl.tx0?ls.find(l=>l.tx.some(t=>t.id===pl.tx0||(t.trid&&t.trid===pl.trid0))):null)
+    || ls.find(l=>l.tx.some(t=>t.typ==="kauf"&&t.datum>=pl.ab)) || ls.find(l=>laufPasst(l,pl.ab));
+  return l?{p,l}:null;
+}
+function planStand(pl){
+  const x=planLauf(pl); if(!x) return {art:"wartet"};
+  if(x.l.offen) return {art:"offen",p:x.p,l:x.l};
+  let e=0, stk=0, erl=0, extra=0, ko=false; const stop=planStop(pl), tol=Math.max(0.01,stop*0.02);
+  for(const t of x.l.tx){ const st=num(t.stueck), ku=num(t.kurs)||0, ge=num(t.gebuehr)||0;
+    if(t.typ==="kauf") e-=st*ku+ge;
+    else { e+=st*ku-ge; stk+=st; erl+=st*ku; if(ku<stop-tol) extra+=(stop-ku)*st; if(t.art==="tilg"||ku<0.005) ko=true; } }
+  const vk=stk?erl/stk:0, mehr=pl.stueck>0 && x.l.max>pl.stueck*1.02;
+  const text=extra>0?(ko?"ausgeknockt":"zu spät verkauft"):vk>=pl.ziel*0.98?"Ziel erreicht":e>=0?"mit Gewinn, vor dem Ziel verkauft":"Verlust im Rahmen";
+  return {art:"fertig",p:x.p,l:x.l,e,vk,extra,mehr,text,ok:!extra&&!mehr};
+}
+let _planIdx={}, _planSt=new Map();
+function planIndexBauen(){                      // einmal je Zeichnen, die Karten schlagen nur noch nach
+  _planIdx={}; _planSt=new Map();
+  for(const pl of (state.plaene||[])){ const s=planStand(pl); _planSt.set(pl.id,s);
+    if(s.art==="offen" && (!_planIdx[s.p.id] || u(pl)>=u(_planIdx[s.p.id]))) _planIdx[s.p.id]=pl; }
+}
+function planVon(p){ return _planIdx[p.id]||null; }
+function planZeile(p,m,pl){
+  const st=planStop(pl), q=m.openQty, alt=p.kursHand?boersentageSeit(p.kursHand):0;
+  const hand=(p.symbol||"").trim()?"":` · <span class="nb${alt>=2?" amber":""}">Kurs von Hand${p.kursHand?" vom "+fdate(new Date(p.kursHand).toISOString().slice(0,10)):""}</span>`;
+  const g=(st-m.avg)*q;
+  return `<div class="planzeile">🎯 <b>${esc(pl.titel)}</b> · <span class="nb">raus bei <b>${pk(st)}</b> (${signEur(g)})</span> · <span class="nb">Ziel <b>${pk(pl.ziel)}</b> (${signEur((pl.ziel-m.avg)*q)})</span>${hand}${
+    pl.stop0>pl.stop?`<br><span class="amber">Ausstieg nachträglich auf ${pk(pl.stop)} gesenkt — es zählt weiter ${pk(pl.stop0)}.</span>`:""}${
+    pl.stueck>0&&q>pl.stueck*1.02?`<br><span class="amber">${numf.format(q)} Stück statt geplanter ${numf.format(pl.stueck)}.</span>`:""}</div>`;
+}
+// Kaeufe, die zu einer wartenden Karte gehoeren koennten: Hebelschein, Tage um die Karte herum, noch ohne Plan
+function planVorschlaege(pl){
+  const belegt=new Set(); for(const s of _planSt.values()) if(s.l) belegt.add(s.l.kauf.id);
+  const out=[];
+  for(const p of state.positions){ if(!istHebel(p)) continue;
+    for(const l of durchlaeufe(p)) if(!belegt.has(l.kauf.id) && laufPasst(l,pl.ab) && l.kauf.datum<=tagPlus(pl.ab,14)) out.push({p,l}); }
+  const ab=x=>Math.abs((num(x.l.kauf.kurs)||0)/pl.kauf-1);
+  return out.sort((a,b)=>ab(a)-ab(b)).slice(0,3);
+}
+function planBox(){
+  const alle=state.plaene||[]; if(!alle.length) return null;
+  const wart=alle.filter(p=>_planSt.get(p.id).art==="wartet");
+  const fertig=alle.map(pl=>({pl,s:_planSt.get(pl.id)})).filter(x=>x.s.art==="fertig").sort((a,b)=>a.s.l.bis<b.s.l.bis?1:-1);
+  // Ehrlichkeit: Hebel-Kaeufe seit der ersten Karte, zu denen es keinen Plan gibt
+  const start=alle.reduce((a,p)=>p.ab<a?p.ab:a,"9999"), belegt=new Set();
+  for(const s of _planSt.values()) if(s.l) belegt.add(s.l.kauf.id);
+  let ohne=0; for(const p of state.positions) if(istHebel(p)) for(const l of durchlaeufe(p)) if(l.kauf.datum>=start && !belegt.has(l.kauf.id)) ohne++;
+  if(!wart.length && !fertig.length && !ohne) return null;
+  const el=document.createElement("div"); el.className="planbox";
+  let h=`<div class="grp-title">🎯 Hebel-Pläne</div>`;
+  for(const pl of wart){
+    const v=planVorschlaege(pl);
+    h+=`<div class="planrow"><div class="pl-t"><b>${esc(pl.titel)}</b> <span class="nb">· wartet auf den Kauf</span><br>
+      <span class="nb">${pl.stueck?numf.format(pl.stueck)+" × ":""}${pk(pl.kauf)}</span> · <span class="nb">raus bei ${pk(pl.stop)}</span> · <span class="nb">Ziel ${pk(pl.ziel)}</span>
+      ${v.length?`<br>Gehört dieser Kauf dazu?<br>${v.map(x=>`<button class="btn sec sm" onclick="planVerbinden('${pl.id}','${x.p.id}','${x.l.kauf.id}')">${fdate(x.l.kauf.datum)} · ${numf.format(num(x.l.kauf.stueck))} × ${pk(num(x.l.kauf.kurs))} · ${esc(x.p.titel)}</button>`).join("")}`:""}</div>
+      <button class="txedit btn-plan" onclick="openPlan('${pl.id}')">✎</button></div>`;
+  }
+  if(ohne) h+=`<div class="planzeile">${ohne} Hebel-${ohne===1?"Kauf":"Käufe"} seit ${fdate(start)} ohne Plan.</div>`;
+  if(fertig.length){
+    const ok=fertig.filter(x=>x.s.ok).length, ex=fertig.reduce((a,x)=>a+x.s.extra,0), sum=fertig.reduce((a,x)=>a+x.s.e,0);
+    h+=`<details data-pid="__plaene__" ${openDetails.has("__plaene__")?"open":""}><summary>${fertig.length} abgeschlossen · ${ok} nach Plan${ex>=0.5?` · <span class="red">zu spätes Aussteigen: ${feur(ex)}</span>`:""}</summary>`;
+    for(const {pl,s} of fertig) h+=`<div class="planrow"><div class="pl-t"><b>${esc(pl.titel)}</b> · <span class="nb">${fdate(s.l.bis)}</span><br>
+      <span class="${s.ok?"green":"amber"}">${s.ok?"✓":"⚠︎"} ${s.text}</span>${s.extra?` · <span class="nb">${feur(s.extra)} mehr verloren als geplant</span>`:""}${s.mehr?` · <span class="nb">${numf.format(s.l.max)} statt ${numf.format(pl.stueck)} Stück</span>`:""}<br>
+      <span class="nb">raus bei ${pk(planStop(pl))}</span> · <span class="nb">Ziel ${pk(pl.ziel)}</span> · <span class="nb">verkauft ${pk(s.vk)}</span></div>
+      <span class="amt ${cls(s.e)}" style="font-family:var(--f-mono);font-weight:600;white-space:nowrap">${signEur(s.e)}</span>
+      <button class="txedit btn-plan" onclick="openPlan('${pl.id}')">✎</button></div>`;
+    h+=`<div class="hint">Zusammen ${signEur(sum)} nach Gebühren, vor Steuer.${fertig.length<20?" Aussagekräftig wird das ab etwa 20 Trades.":""}</div></details>`;
+  }
+  el.innerHTML=h; return el;
+}
+function planVerbinden(id,pid,txId){
+  const pl=state.plaene.find(x=>x.id===id), p=find(pid); if(!pl||!p)return;
+  const t=p.tx.find(x=>x.id===txId); if(!t)return;
+  pl.pid=pid; setOrDel(pl,"isin",p.isin); pl.tx0=txId; setOrDel(pl,"trid0",t.trid);
+  touch(pl); save(); render(); syncPushLater(); toast("✓ Plan zugeordnet");
+}
+let _planNeu=null;                              // Zuordnung einer nachgetragenen Karte, bis gespeichert wird
+function openPlan(id,pid){
+  planIndexBauen();
+  const pl=id?state.plaene.find(x=>x.id===id):null, s=pl?_planSt.get(pl.id):null;
+  const p=s&&s.art==="offen"?s.p:(pid?find(pid):null);
+  let v=pl||{}; _planNeu=null;
+  if(!pl){
+    const letzt=[...state.plaene].sort((a,b)=>(b.neu||0)-(a.neu||0))[0];
+    v={maxV:letzt?letzt.maxV:null};
+    if(p){ const m=compute(p), l=durchlaeufe(p).filter(l=>l.offen).pop(), g=(p.notiz||"").trim();
+      v.titel=(g&&g.length<=30)?g:p.titel; v.kauf=m.avg; v.stueck=m.openQty;
+      if(l) _planNeu={pid:p.id,isin:p.isin,tx0:l.kauf.id,trid0:l.kauf.trid,ab:l.kauf.datum}; }
+  }
+  const handKurs=p && !(p.symbol||"").trim();
+  openSheet(`
+    <h2>🎯 ${pl?"Hebel-Plan bearbeiten":p?"Plan nachtragen":"Hebel-Plan vor dem Kauf"}</h2>
+    ${handKurs?`<div class="field"><label>Kurs jetzt (von Hand)</label><input id="f_plkurs" inputmode="decimal" value="${esc(p.kursAktuell||"")}" oninput="planRechnen()"></div>`:""}
+    <div class="two">
+      <div class="field"><label>Name</label><input id="f_plt" value="${esc(v.titel||"")}" placeholder="z.B. Rheinmetall long"></div>
+      <div class="field"><label>WKN / ISIN (optional)</label><input id="f_plw" value="${esc(v.wkn||(p&&p.isin)||"")}" autocapitalize="characters" autocomplete="off" placeholder="ordnet selbst zu"></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Kaufkurs</label><input id="f_plk" inputmode="decimal" value="${einf(v.kauf)}" oninput="planRechnen()" placeholder="z.B. 2,00"></div>
+      <div class="field"><label>Stück (optional)</label><input id="f_pls" inputmode="decimal" value="${einf(v.stueck)}" oninput="planRechnen()" placeholder="rechnet das Tool"></div>
+    </div>
+    <div class="two">
+      <div class="field"><label>Raus bei (Verlust)</label><input id="f_plx" inputmode="decimal" value="${einf(v.stop)}" oninput="planRechnen()" placeholder="z.B. 1,60"></div>
+      <div class="field"><label>Ziel (Gewinn)</label><input id="f_plz" inputmode="decimal" value="${einf(v.ziel)}" oninput="planRechnen()" placeholder="z.B. 2,80"></div>
+    </div>
+    <div class="field"><label>Maximaler Verlust (€)</label><input id="f_plm" inputmode="decimal" value="${einf(v.maxV)}" oninput="planRechnen()" placeholder="z.B. 100"></div>
+    <div class="planinfo" id="planinfo"></div>
+    ${s&&s.art!=="wartet"?`<div class="hint" style="margin-bottom:9px">Den Ausstieg nach oben ziehen zählt sofort. Senkst du ihn, bleibt der alte Wert der Maßstab.</div>`:""}
+    <div class="sheet-actions">
+      ${pl?`<button class="del" onclick="delPlan('${pl.id}')">Löschen</button>`:""}
+      <button class="btn sec" onclick="closeSheet()">Abbr.</button>
+      <button class="btn" onclick="savePlan('${pl?pl.id:""}','${handKurs?p.id:""}')">Speichern</button>
+    </div>`);
+  planRechnen();
+}
+function planEingabe(){ const f=i=>num(val(i)); return {kauf:f("f_plk"),stueck:f("f_pls"),stop:f("f_plx"),ziel:f("f_plz"),maxV:f("f_plm")}; }
+function planFehler(v){
+  if(!(v.kauf>0)) return "Bitte den Kaufkurs eintragen.";
+  if(!(v.stop>=0)) return "Bitte den Kurs eintragen, bei dem du mit Verlust aussteigst.";
+  if(v.stop>=v.kauf) return "Der Ausstieg muss unter dem Kaufkurs liegen.";
+  if(!(v.ziel>v.kauf)) return "Das Ziel muss über dem Kaufkurs liegen.";
+  if(!(v.maxV>0)) return "Bitte den maximalen Verlust in Euro eintragen.";
+  return "";
+}
+function planRechnen(){
+  const out=document.getElementById("planinfo"); if(!out)return;
+  _dispCur="EUR";
+  const v=planEingabe();
+  if(!(v.kauf>0)||!(v.stop>=0)||v.stop>=v.kauf){ out.innerHTML=`<span style="color:var(--muted)">${v.kauf>0&&v.stop>=v.kauf?"Der Ausstieg muss unter dem Kaufkurs liegen.":"Kaufkurs und Ausstieg eintragen, dann rechnet das Tool den Verlust aus."}</span>`; return; }
+  const je=v.kauf-v.stop, passt=v.maxV>0?Math.floor(v.maxV/je+1e-9):0;
+  const knopf=n=>n>0?`<br><button type="button" class="btn sec sm" onclick="document.getElementById('f_pls').value='${n}';planRechnen()">${numf.format(n)} Stück übernehmen (${feur(n*v.kauf)})</button>`:"";
+  let h="";
+  if(v.stueck>0){
+    const V=je*v.stueck, zuviel=v.maxV>0&&V>v.maxV*1.001;
+    h+=`<span class="nb">Einsatz ${feur(v.kauf*v.stueck)}</span> · <span class="nb">Verlust <b class="red">${feur(V)}</b></span>${v.ziel>v.kauf?` · <span class="nb">Gewinn <b class="green">${feur((v.ziel-v.kauf)*v.stueck)}</b></span>`:""}`;
+    if(zuviel) h+=`<br><span class="amber">⚠︎ Mehr als dein Limit von ${feur(v.maxV)}.${passt>0?"":" Schon ein Stück ist zu viel."}</span>${knopf(passt)}`;
+  } else h+=v.maxV>0?`Bei ${feur(v.maxV)} Limit höchstens <b>${numf.format(passt)} Stück</b>.${knopf(passt)}`:`Verlust je Stück ${pk(je)}. Mit einem Limit rechnet das Tool die Stückzahl aus.`;
+  if(v.ziel>v.kauf){ const q=(v.ziel-v.kauf)/je;
+    h+=`<br><span class="${q<1?"amber":""}">${q<1?"⚠︎ Das Ziel bringt weniger, als du riskierst.":`Der mögliche Gewinn ist ${pct.format(q)}-mal so groß wie der Verlust.`}</span>`; }
+  h+=`<div class="hint">Ohne Gebühren. Bei Kurssprung oder Knock-out kann der Verlust größer werden.</div>`;
+  out.innerHTML=h;
+}
+function savePlan(id,kursPid){
+  const v=planEingabe(), f=planFehler(v); if(f){ alert(f); return; }
+  const titel=val("f_plt").trim(); if(!titel){ alert("Bitte einen Namen angeben, z.B. „Rheinmetall long“."); return; }
+  const wkn=val("f_plw").toUpperCase().replace(/[^A-Z0-9]/g,"");
+  if(wkn && wkn.length!==6 && wkn.length!==12){ alert("Eine WKN hat 6 Zeichen, eine ISIN 12. Bitte prüfen oder leer lassen."); return; }
+  let pl=id?state.plaene.find(x=>x.id===id):null;
+  if(!pl){ pl={id:uid(),neu:Date.now(),ab:today()}; if(_planNeu){ for(const k in _planNeu) setOrDel(pl,k,_planNeu[k]); pl.nach=true; } state.plaene.push(pl); }
+  else if(_planSt.get(pl.id)&&_planSt.get(pl.id).art!=="wartet" && v.stop<planStop(pl) && Date.now()-(pl.neu||0)>36e5)
+    pl.stop0=planStop(pl);                     // erste Stunde frei zum Korrigieren von Tippfehlern
+  pl.titel=titel; setOrDel(pl,"wkn",wkn);
+  pl.kauf=v.kauf; pl.stop=v.stop; pl.ziel=v.ziel; pl.maxV=v.maxV; setOrDel(pl,"stueck",v.stueck>0?v.stueck:"");
+  if(pl.stop0 && pl.stop0<=pl.stop) delete pl.stop0;
+  touch(pl);
+  const p=kursPid?find(kursPid):null, k=val("f_plkurs").trim();
+  if(p && k && k!==p.kursAktuell && num(k)>=0){ const alt=p.kursAktuell; p.kursAktuell=k; p.prevClose=null; kursVonHand(p,alt); touch(p); }
+  _planNeu=null; save(); closeSheet(); render(); syncPushLater(); toast("✓ Plan gespeichert");
+}
+function delPlan(id){
+  if(!confirm("Diesen Plan löschen? Die Position und ihre Buchungen bleiben.")) return;
+  state.tombstones[id]=Date.now(); state.plaene=state.plaene.filter(x=>x.id!==id);
+  save(); closeSheet(); render(); syncPushLater();
+}
+
 /* ---------- Backup (Export/Import) ---------- */
 function openBackup(){
   openSheet(`
@@ -2367,6 +2598,7 @@ function importJson(inp){
     state=d;
     if(!state.settings)state.settings={};
     if(!state.tombstones)state.tombstones={};
+    if(!state.plaene)state.plaene=[];
     if((!state.settings.gh || !state.settings.gh.token) && prevGh)state.settings.gh=prevGh; // Sync-Config/Token nicht verlieren
     save();closeSheet();render();
   }catch(e){alert("Datei nicht lesbar.");}};
