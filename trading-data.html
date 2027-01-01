@@ -392,7 +392,6 @@
 
 <div class="fab">
   <button class="btn" onclick="openPos()">+ Position</button>
-  <button class="btn sec" onclick="openPlan()" title="Hebelschein planen, bevor du kaufst">🎯 Plan</button>
   <button class="btn sec" onclick="openCash()">+ Cash</button>
 </div>
 
@@ -429,7 +428,7 @@ function load(){
   if(!s.settings.collapsed)s.settings.collapsed={};
   if(!s.settings.gh)s.settings.gh={token:"",repo:"",path:"trading-data.json",branch:"main"}; // Sync-Config (lokal, NICHT gesynct)
   if(s.settings.autoSync===undefined)s.settings.autoSync=true;  // nach Änderungen automatisch hochladen
-  if(!s.plaene)s.plaene=[];           // Hebel-Pläne (Einstiegskarten)
+  if(!s.plaene)s.plaene=[];           // Hebel-Pläne
   if(!s.tombstones)s.tombstones={};   // id -> Löschzeitpunkt (ms), gegen Lösch-Zombies beim Merge
   return s;
 }
@@ -1214,6 +1213,8 @@ function renderPos(p,m,idx){
   }
   const collapsed=(state.settings.collapsed||{})[p.id];
   const amZiel=plan && m.hasKurs && m.kurs>=plan.ziel;
+  const ziel=!plan&&!istHebel(p)&&m.openQty>0?num(p.ziel):0, zielDa=ziel>0&&m.hasKurs&&m.kurs>=ziel;   // Ziel-Kurs einer normalen Aktie
+  const zielBadge=ziel>0?` <span class="badge${zielDa?" badge-green":""}">${zielDa?"Ziel erreicht":"Ziel"} ${feur(ziel)}</span>`:"";
   const stopBadge = plan?` <span class="badge${belowStop?" badge-red":amZiel?" badge-green":""}">🎯 ${belowStop?"raus":amZiel?"Ziel erreicht":"raus bei"}${amZiel&&!belowStop?"":" "+pk(stopVal)}</span>`:p.stop?` <span class="badge${belowStop?" badge-red":""}">Stop ${feur(num(p.stop))}</span>`:"";
   const gesWrap = `<span class="ph-ges">Gesamt ${gesHtml(m)}</span>`;
   // Anteil am Depotwert (inkl. Cash) — nur wo es einen Wert gibt
@@ -1249,7 +1250,7 @@ function renderPos(p,m,idx){
     <div class="pos-head" onclick="toggleCollapse('${p.id}')">
       <div class="ph-left">
         <div class="titel">${titelMitMarken(p.titel||"(ohne Titel)",(p.broker?` <span class="badge">${esc(p.broker)}</span>`:"")+anteil+deadBadge)}</div>
-        <div class="ph-sub">${subLeft}${stopBadge}</div>
+        <div class="ph-sub">${subLeft}${stopBadge}${zielBadge}</div>
         ${p.these?`<div class="these-preview">💭 ${esc(p.these)}</div>`:""}
       </div>
       ${right}
@@ -1280,6 +1281,7 @@ function renderPos(p,m,idx){
       ${isDead?`<div class="warnmsg">⚠︎ Kein Kurs seit ${fdate(new Date(p.kursDead).toISOString().slice(0,10))} — zählt mit 0 €.</div>`:""}
       ${belowStop?`<div class="stopmsg">⚠︎ Kurs ${plan?pk(m.kurs):feur(m.kurs)} unter ${plan?"deinem Ausstieg":"Stop"} ${plan?pk(stopVal):feur(stopVal)}${plan?" — dein Plan sagt: raus.":""}</div>`:""}
       ${plan?planZeile(p,m,plan):""}
+      ${ziel>0?`<div class="planzeile">🎯 <span class="nb">Ziel <b>${feur(ziel)}</b> (${signEur((ziel-m.avg)*m.openQty)})</span>${m.hasKurs&&m.kurs>0?` · <span class="nb">${zielDa?'<span class="green">erreicht</span>':`noch ${pct.format((ziel/m.kurs-1)*100)} %`}</span>`:""}</div>`:""}
       ${m.oversell?`<div class="warnmsg">⚠︎ Es wurde mehr verkauft als (bisher) gekauft — prüfe die Stückzahlen.</div>`:""}
       <div class="pos-actions">
         <button class="btn sm" onclick="openTx('${p.id}')">+ Kauf/Verkauf</button>
@@ -1804,7 +1806,7 @@ function mergeList(a,b,tomb){
 // einer Dublette gewinnt — die gepflegte, nicht die frisch aus der CSV gebaute.
 function pflegegrad(p){
   let n=0;
-  for(const f of ["notiz","these","analyse","branche","stop","symbol"]) if(String(p[f]||"").trim())n++;
+  for(const f of ["notiz","these","analyse","branche","stop","ziel","symbol"]) if(String(p[f]||"").trim())n++;
   if(p.yearPx && Object.keys(p.yearPx).length) n++;
   return n;
 }
@@ -2069,6 +2071,8 @@ ov.addEventListener("click",e=>{if(e.target===ov && ovDownBd)closeSheet();}); //
 /* ---------- Position anlegen/bearbeiten ---------- */
 function openPos(pid){
   const p=pid?find(pid):null;
+  const kursFeld=`<div class="field"><label>Kurs jetzt (optional)</label><input id="f_kurs" inputmode="decimal" value="${p?esc(p.kursAktuell||""):""}"></div>`;
+  const hebel=p&&istHebel(p);                    // Hebelscheine: das Ziel steht im 🎯 Plan, nicht doppelt hier
   openSheet(`
     <h2>${p?"Position bearbeiten":"Neue Position"}</h2>
     <div class="two">
@@ -2077,8 +2081,9 @@ function openPos(pid){
     </div>
     <div class="two">
       <div class="field"><label>Stop-Kurs (optional)</label><input id="f_stop" inputmode="decimal" value="${p?esc(p.stop||""):""}"></div>
-      <div class="field"><label>Kurs jetzt (optional)</label><input id="f_kurs" inputmode="decimal" value="${p?esc(p.kursAktuell||""):""}"></div>
+      ${hebel?kursFeld:`<div class="field"><label>Ziel-Kurs (optional)</label><input id="f_ziel" inputmode="decimal" value="${p?esc(p.ziel||""):""}"></div>`}
     </div>
+    ${hebel?"":kursFeld}
     <div class="field"><label>Symbol (Live-Kurs, optional)</label>
       <div style="display:flex;gap:8px">
         <input id="f_symbol" style="flex:1" value="${p?esc(p.symbol||""):""}" placeholder="Yahoo-Ticker, z.B. SAP.DE · AAPL · leer = manuell">
@@ -2135,6 +2140,7 @@ function savePos(pid){
   if(!p){p={id:uid(),tx:[],div:[]};state.positions.push(p);}
   const altKurs=p.kursAktuell, altSym=p.symbol||"";
   p.branche=val("f_branche").trim();p.titel=titel;
+  if(document.getElementById("f_ziel")) setOrDel(p,"ziel",val("f_ziel").trim());
   p.stop=val("f_stop").trim();p.kursAktuell=val("f_kurs").trim();p.notiz=val("f_notiz").trim();
   p.symbol=val("f_symbol").trim();
   // Der Vortagskurs gehört zum Yahoo-Kurs. Von Hand geänderter Kurs oder geänderter/entfernter Ticker →
@@ -2294,12 +2300,13 @@ function saveThese(pid){
   touch(p); save(); closeSheet(); render(); syncPushLater();
 }
 
-/* ---------- Hebel-Pläne (Einstiegskarten) ----------
-   Vor dem Kauf eines Hebelscheins festhalten: Ausstieg, Ziel, maximaler Verlust. Danach
-   vergleicht das Tool Plan und Wirklichkeit. Eine gute Trefferquote nuetzt nichts, wenn der
+/* ---------- Hebel-Pläne ----------
+   Zu einem Hebelschein festhalten: Ausstieg, Ziel, maximaler Verlust. Danach vergleicht das
+   Tool Plan und Wirklichkeit. Eine gute Trefferquote nuetzt nichts, wenn der
    durchschnittliche Verlust groesser ist als der durchschnittliche Gewinn.
-   Eigene Liste state.plaene statt Felder an der Position, denn der Plan ist ZUERST da — die
-   Position entsteht erst Tage spaeter durch die TR-CSV. Ein Schein wird oft mehrfach
+   Angelegt wird er an der Position ("Plan nachtragen"). Den Knopf fuer Plaene VOR dem Kauf
+   gibt es bewusst nicht mehr (01/2027): Scheine kommen erst mit der TR-CSV ins Tool.
+   Eigene Liste state.plaene statt Felder an der Position: ein Schein wird oft mehrfach
    gehandelt, deshalb gehoert ein Plan zu EINEM Durchlauf (von Bestand 0 bis wieder 0).
    Das Ergebnis wird immer frisch gerechnet, nie gespeichert. */
 function istHebel(p){ return !p.cash && (!p.isin || /^DE000/.test(p.isin))
@@ -2421,7 +2428,7 @@ function openPlan(id,pid){
   }
   const handKurs=p && !(p.symbol||"").trim();
   openSheet(`
-    <h2>🎯 ${pl?"Hebel-Plan bearbeiten":p?"Plan nachtragen":"Hebel-Plan vor dem Kauf"}</h2>
+    <h2>🎯 ${pl?"Hebel-Plan bearbeiten":"Plan nachtragen"}</h2>
     ${handKurs?`<div class="field"><label>Kurs jetzt (von Hand)</label><input id="f_plkurs" inputmode="decimal" value="${esc(p.kursAktuell||"")}" oninput="planRechnen()"></div>`:""}
     <div class="two">
       <div class="field"><label>Name</label><input id="f_plt" value="${esc(v.titel||"")}" placeholder="z.B. Rheinmetall long"></div>
