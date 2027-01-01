@@ -1622,6 +1622,18 @@ function kursTimeLbl(ms){
   const wd=["So","Mo","Di","Mi","Do","Fr","Sa"][d.getDay()];
   return "Stand "+wd+" "+d.toLocaleDateString("de-DE",{day:"2-digit",month:"2-digit"})+" "+hm;
 }
+// Anfang Januar liefert Yahoo bis zum ersten Handelstag noch den Schlusskurs des alten
+// Jahres. Der gehoert (auch) ins alte Jahr — sonst bliebe dort der letzte Abruf VOR
+// Silvesterabend stehen. Nur in den ersten Tagen: spaeter waere es der Wechselkurs von heute.
+// touch nur bei echter Aenderung, damit der Schlusskurs beim Abgleich gegen ein Geraet mit
+// aelterem Stand gewinnt.
+function vorjahresSchluss(p, kurs, zeit, fx, jetzt){
+  const n=jetzt||new Date(); if(!zeit || n.getMonth()!==0 || n.getDate()>9) return false;
+  const vj=n.getFullYear()-1; if(new Date(zeit).getFullYear()!==vj) return false;
+  const neu=+kurs.toFixed(6), y=p.yearPx||(p.yearPx={}); if(y[vj]===neu) return false;
+  y[vj]=neu; if(fx>0) (p.yearFx||(p.yearFx={}))[vj]=fx;
+  touch(p); return true;
+}
 async function refreshPrices(auto){
   if(priceBusy)return;
   const syms=openSymbols();
@@ -1690,6 +1702,7 @@ async function refreshPrices(auto){
       const jj=String(new Date().getFullYear());
       (p.yearPx||(p.yearPx={}))[jj]=+val.toFixed(6);
       if(pcur!=="EUR" && fx[pcur]) (p.yearFx||(p.yearFx={}))[jj]=fx[pcur];
+      vorjahresSchluss(p, val, q.time, pcur!=="EUR"?fx[pcur]:0);
       ok++;
     }
     state.settings.pricesUpdated=Date.now();
